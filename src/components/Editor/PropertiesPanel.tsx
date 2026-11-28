@@ -41,7 +41,12 @@ import {
 import { TagTemplate, TagElement, BarcodeType, CategoryType, ProductItem, FieldMapping } from '../../types';
 import { CATEGORIES_LIST } from '../../data/categories';
 import { readAndCompressImageFile } from '../../utils/storage';
-import { buildUpdatedProductPrices, downloadTemplateSvg, withOldPriceVisibility } from '../../utils/tagRenderer';
+import {
+  buildUpdatedProductPrices,
+  downloadTemplateSvg,
+  rescaleTemplateToSize,
+  withOldPriceVisibility,
+} from '../../utils/tagRenderer';
 
 interface PropertiesPanelProps {
   template: TagTemplate;
@@ -1342,15 +1347,16 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 {/* Quick Size Badges */}
                 <div className="pt-1">
                   <span className="text-[10px] text-slate-400 block mb-1">اختصارات مقاسات سريعة:</span>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 gap-1.5">
                     {[
+                      { label: '60 × 40 مم (ملصق قياسي)', w: 60, h: 40 },
                       { label: '50 × 30 مم', w: 50, h: 30 },
                       { label: '80 × 50 مم', w: 80, h: 50 },
                       { label: '100 × 70 مم', w: 100, h: 70 },
                     ].map((s) => (
                       <button
                         key={s.label}
-                        onClick={() => onUpdateTemplate({ ...template, widthMm: s.w, heightMm: s.h })}
+                        onClick={() => onUpdateTemplate(rescaleTemplateToSize(template, s.w, s.h))}
                         className={`py-1 rounded text-[11px] font-mono border transition-all ${
                           template.widthMm === s.w && template.heightMm === s.h
                             ? 'bg-brand-600 text-white border-brand-500 font-bold'

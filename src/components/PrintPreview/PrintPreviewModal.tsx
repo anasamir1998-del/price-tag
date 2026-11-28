@@ -36,8 +36,21 @@ import { calculateGrid, calculatePageCount } from '../../utils/gridCalculator';
 import { STANDARD_PAGE_SIZES, mmToPx } from '../../utils/dimensions';
 import { exportToPdf } from '../../utils/pdfExporter';
 import { exportToDocx } from '../../utils/docxExporter';
-import { renderTagToCanvas, withOldPriceVisibility } from '../../utils/tagRenderer';
+import {
+  renderTagToCanvas,
+  rescaleTemplateToSize,
+  rotateCanvas,
+  toThermalMonochromeTemplate,
+  withOldPriceVisibility,
+} from '../../utils/tagRenderer';
 import { downloadFile } from '../../utils/fileDownloader';
+import { safeGetItem, safeSetItem } from '../../utils/storage';
+import {
+  buildZplBatch,
+  fetchLocalPrinters,
+  LocalPrinterInfo,
+  sendRawZplToPrinter,
+} from '../../utils/zplExporter';
 
 interface PrintPreviewModalProps {
   isOpen: boolean;
@@ -64,11 +77,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     setIncludeOldPrice(template.showOldPrice !== false);
   }, [isOpen, template.showOldPrice]);
 
-  const renderTemplate = useMemo(
-    () => withOldPriceVisibility(template, includeOldPrice),
-    [template, includeOldPrice]
-  );
-
   const handleToggleOldPrice = (checked: boolean) => {
     setIncludeOldPrice(checked);
     onUpdateTemplate?.(withOldPriceVisibility(template, checked));
@@ -80,7 +88,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   const [itemQuantities, setItemQuantities] = useState<Record<string, number>>({});
   const [defaultOverrideQty, setDefaultOverrideQty] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [bulkSetVal, setBulkSetVal] = useState<number>(1);
   const [sidebarPage, setSidebarPage] = useState<number>(1);
   const SIDEBAR_PAGE_SIZE = 50;
 
@@ -92,25 +99,77 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     return isNaN(parsed) || parsed < 0 ? 1 : parsed;
   };
 
-  // Page Settings
-  const [pageConfig, setPageConfig] = useState<PageConfig>({
-    pageSize: 'A4',
-    orientation: 'portrait',
-    widthMm: 210,
-    heightMm: 297,
-    margins: { top: 10, bottom: 10, left: 10, right: 10 },
+  // Page Settings (persisted so user's preferred printer & 60×40 paper setup stays remembered)
+  const [pageConfig, setPageConfig] = useState<PageConfig>(() => {
+    try {
+      const saved = safeGetItem('pricetag_printer_config');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && parsed.pageSize && parsed.widthMm && parsed.heightMm && parsed.margins) {
+          const isSavedLabel =
+            String(parsed.pageSize).startsWith('Label_') || parsed.printerType === 'thermal_label';
+          return {
+            ...parsed,
+            thermalMonochrome:
+              parsed.thermalMonochrome !== undefined ? parsed.thermalMonochrome : isSavedLabel,
+          } as PageConfig;
+        }
+      }
+    } catch (e) {}
+
+    if (template.widthMm === 60 && template.heightMm === 40) {
+      return {
+        pageSize: 'Label_60x40',
+        orientation: 'landscape',
+        widthMm: 40,
+        heightMm: 60,
+        margins: { top: 0, bottom: 0, left: 0, right: 0 },
+        printerType: 'thermal_label',
+        thermalMonochrome: true,
+        printDpi: 203,
+      };
+    }
+
+    return {
+      pageSize: 'A4',
+      orientation: 'portrait',
+      widthMm: 210,
+      heightMm: 297,
+      margins: { top: 10, bottom: 10, left: 10, right: 10 },
+      printerType: 'standard',
+      thermalMonochrome: false,
+      printDpi: 300,
+    };
   });
 
+  useEffect(() => {
+    safeSetItem('pricetag_printer_config', JSON.stringify(pageConfig));
+  }, [pageConfig]);
+
+  const isSingleLabelMode =
+    pageConfig.pageSize.startsWith('Label_') || pageConfig.printerType === 'thermal_label';
+
+  const renderTemplate = useMemo(() => {
+    const base = withOldPriceVisibility(template, includeOldPrice);
+    return pageConfig.thermalMonochrome ? toThermalMonochromeTemplate(base) : base;
+  }, [template, includeOldPrice, pageConfig.thermalMonochrome]);
+
   // Grid & Spacing Settings
-  const [gridConfig, setGridConfig] = useState<GridConfig>({
-    tagWidthMm: template.widthMm,
-    tagHeightMm: template.heightMm,
-    gapXMm: 2,
-    gapYMm: 2,
-    cropMarks: true,
-    cropMarkColor: '#94a3b8',
-    cropMarkLengthMm: 3,
-    centerGridOnPage: true,
+  const [gridConfig, setGridConfig] = useState<GridConfig>(() => {
+    const isLabel =
+      pageConfig.pageSize.startsWith('Label_') || pageConfig.printerType === 'thermal_label';
+    const initW = pageConfig.orientation === 'portrait' ? pageConfig.widthMm : pageConfig.heightMm;
+    const initH = pageConfig.orientation === 'portrait' ? pageConfig.heightMm : pageConfig.widthMm;
+    return {
+      tagWidthMm: isLabel ? initW : template.widthMm,
+      tagHeightMm: isLabel ? initH : template.heightMm,
+      gapXMm: isLabel ? 0 : 2,
+      gapYMm: isLabel ? 0 : 2,
+      cropMarks: !isLabel,
+      cropMarkColor: '#94a3b8',
+      cropMarkLengthMm: 3,
+      centerGridOnPage: true,
+    };
   });
 
   // Current preview page index
@@ -122,17 +181,53 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   // Export Progress State
   const [exporting, setExporting] = useState<boolean>(false);
-  const [exportType, setExportType] = useState<'pdf' | 'docx' | 'print' | null>(null);
+  const [exportType, setExportType] = useState<'pdf' | 'docx' | 'print' | 'zpl' | null>(null);
   const [progress, setProgress] = useState<{ current: number; total: number }>({ current: 0, total: 0 });
 
-  // Synchronize grid tag width/height when template dimensions change
+  // Local Windows Printers State (for direct native ZPL / BPL-Z printing)
+  const [localPrinters, setLocalPrinters] = useState<LocalPrinterInfo[]>([]);
+  const [loadingPrinters, setLoadingPrinters] = useState<boolean>(false);
+  const [printBanner, setPrintBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null
+  );
+
+  const refreshPrinters = async () => {
+    setLoadingPrinters(true);
+    try {
+      const printers = await fetchLocalPrinters();
+      setLocalPrinters(printers);
+      if (printers.length > 0) {
+        setPageConfig((prev) => {
+          const exists = prev.printerName && printers.some((p) => p.name === prev.printerName);
+          if (exists) return prev;
+          const preferredZpl = printers.find((p) => p.isZpl);
+          if (!preferredZpl) return prev;
+          return { ...prev, printerName: preferredZpl.name };
+        });
+      }
+    } catch (e) {
+      // Silently ignore if running as static build without local Vite print middleware
+    } finally {
+      setLoadingPrinters(false);
+    }
+  };
+
   useEffect(() => {
+    if (isOpen) {
+      setPrintBanner(null);
+      refreshPrinters();
+    }
+  }, [isOpen]);
+
+  // Synchronize grid tag width/height when template dimensions change (in multi-tag sheet mode)
+  useEffect(() => {
+    if (isSingleLabelMode) return;
     setGridConfig((prev) => ({
       ...prev,
       tagWidthMm: template.widthMm,
       tagHeightMm: template.heightMm,
     }));
-  }, [template.widthMm, template.heightMm]);
+  }, [template.widthMm, template.heightMm, isSingleLabelMode]);
 
   // Expanded list of items according to chosen quantities
   const expandedProducts = useMemo<ProductItem[]>(() => {
@@ -218,13 +313,137 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   // Handle Page Size Preset Change
   const handlePageSizeChange = (size: PageSize) => {
-    if (STANDARD_PAGE_SIZES[size]) {
-      const { widthMm, heightMm } = STANDARD_PAGE_SIZES[size];
+    if (size === 'Custom') {
       setPageConfig((prev) => ({
         ...prev,
-        pageSize: size,
-        widthMm,
-        heightMm,
+        pageSize: 'Custom',
+      }));
+      return;
+    }
+
+    const sizeDef = STANDARD_PAGE_SIZES[size];
+    if (sizeDef) {
+      const { widthMm, heightMm, defaultOrientation, isSingleLabel } = sizeDef;
+      const nextOrientation = defaultOrientation || 'portrait';
+      const effW = nextOrientation === 'portrait' ? widthMm : heightMm;
+      const effH = nextOrientation === 'portrait' ? heightMm : widthMm;
+
+      if (isSingleLabel) {
+        setPageConfig((prev) => ({
+          ...prev,
+          pageSize: size,
+          orientation: nextOrientation,
+          widthMm,
+          heightMm,
+          margins: { top: 0, bottom: 0, left: 0, right: 0 },
+          printerType: 'thermal_label',
+          thermalMonochrome: true,
+          printDpi: prev.printDpi || 203,
+        }));
+        setGridConfig((prev) => ({
+          ...prev,
+          tagWidthMm: effW,
+          tagHeightMm: effH,
+          gapXMm: 0,
+          gapYMm: 0,
+          cropMarks: false,
+          centerGridOnPage: true,
+        }));
+      } else {
+        const isRoll = size.startsWith('Roll_');
+        setPageConfig((prev) => ({
+          ...prev,
+          pageSize: size,
+          orientation: nextOrientation,
+          widthMm,
+          heightMm,
+          margins: isRoll
+            ? { top: 2, bottom: 2, left: 2, right: 2 }
+            : { top: 10, bottom: 10, left: 10, right: 10 },
+          printerType: 'standard',
+          thermalMonochrome: false,
+          printDpi: 300,
+        }));
+        setGridConfig((prev) => ({
+          ...prev,
+          tagWidthMm: template.widthMm,
+          tagHeightMm: template.heightMm,
+          gapXMm: 2,
+          gapYMm: 2,
+          cropMarks: !isRoll,
+          centerGridOnPage: true,
+        }));
+      }
+    }
+  };
+
+  // Quick 1-click preset: 60 × 40 mm dedicated label/barcode printer
+  const apply60x40LabelPrinterPreset = () => {
+    setPageConfig((prev) => ({
+      ...prev,
+      pageSize: 'Label_60x40',
+      orientation: 'landscape',
+      widthMm: 40,
+      heightMm: 60,
+      margins: { top: 0, bottom: 0, left: 0, right: 0 },
+      printerType: 'thermal_label',
+      printDpi: prev.printDpi || 203,
+      thermalMonochrome: true,
+    }));
+    setGridConfig((prev) => ({
+      ...prev,
+      tagWidthMm: 60,
+      tagHeightMm: 40,
+      gapXMm: 0,
+      gapYMm: 0,
+      cropMarks: false,
+      centerGridOnPage: true,
+    }));
+  };
+
+  // Quick 1-click preset: Print 60 × 40 mm cards tiled on A4 sheet (18 per page)
+  const apply60x40OnA4SheetPreset = () => {
+    setPageConfig({
+      pageSize: 'A4',
+      orientation: 'portrait',
+      widthMm: 210,
+      heightMm: 297,
+      margins: { top: 8, bottom: 8, left: 8, right: 8 },
+      printerType: 'standard',
+      thermalMonochrome: false,
+      printDpi: 300,
+    });
+    setGridConfig((prev) => ({
+      ...prev,
+      tagWidthMm: 60,
+      tagHeightMm: 40,
+      gapXMm: 2,
+      gapYMm: 2,
+      cropMarks: true,
+      centerGridOnPage: true,
+    }));
+  };
+
+  const applyCustomSheetDimensions = (newSheetW: number, newSheetH: number) => {
+    const safeW = Math.max(15, Math.min(600, newSheetW || 60));
+    const safeH = Math.max(15, Math.min(1200, newSheetH || 40));
+    const nextOrientation = safeW >= safeH ? 'landscape' : 'portrait';
+    const minDim = Math.min(safeW, safeH);
+    const maxDim = Math.max(safeW, safeH);
+
+    setPageConfig((prev) => ({
+      ...prev,
+      pageSize: 'Custom',
+      orientation: nextOrientation,
+      widthMm: minDim,
+      heightMm: maxDim,
+    }));
+
+    if (isSingleLabelMode) {
+      setGridConfig((prev) => ({
+        ...prev,
+        tagWidthMm: Math.max(5, safeW - (pageConfig.margins.left + pageConfig.margins.right)),
+        tagHeightMm: Math.max(5, safeH - (pageConfig.margins.top + pageConfig.margins.bottom)),
       }));
     }
   };
@@ -243,7 +462,9 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
       for (let i = startIndex; i < endIndex; i++) {
         const item = expandedProducts[i] || products[0] || { id: 'default' };
-        const canvas = await renderTagToCanvas(renderTemplate, item, mappings, 150); // Fast 150 DPI for UI preview
+        const canvas = await renderTagToCanvas(renderTemplate, item, mappings, 150, {
+          thermalMonochrome: Boolean(pageConfig.thermalMonochrome),
+        }); // Fast 150 DPI for UI preview
         images.push(canvas.toDataURL('image/png'));
       }
 
@@ -327,7 +548,92 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     }
   };
 
-  // Handle Direct Browser Print via High-Res 300 DPI Print Engine
+  const selectedPrinterObj = useMemo(
+    () => localPrinters.find((p) => p.name === pageConfig.printerName) || localPrinters.find((p) => p.isZpl),
+    [localPrinters, pageConfig.printerName]
+  );
+
+  // Direct Native ZPL II RAW Printing (Bypasses Edge Dialog & Windows GDI Driver Completely)
+  const handleDirectZplPrint = async () => {
+    if (expandedProducts.length === 0) {
+      alert('الرجاء تحديد كمية ملصق واحد على الأقل للطباعة');
+      return;
+    }
+
+    const targetPrinter = pageConfig.printerName || selectedPrinterObj?.name;
+    if (!targetPrinter) {
+      setPrintBanner({
+        type: 'error',
+        text: 'لم يتم اختيار طابعة ملصقات بعد. تأكد من توصيل الطابعة واضغط على تحديث قائمة الطابعات.',
+      });
+      return;
+    }
+
+    setExporting(true);
+    setExportType('zpl');
+    setPrintBanner(null);
+    setProgress({ current: 0, total: totalItems });
+
+    try {
+      const zplData = await buildZplBatch(
+        renderTemplate,
+        expandedProducts,
+        mappings,
+        pageConfig,
+        (current, total) => setProgress({ current, total })
+      );
+      await sendRawZplToPrinter(targetPrinter, zplData);
+      setPrintBanner({
+        type: 'success',
+        text: `✅ تم إرسال ${expandedProducts.length} ملصق مباشرة إلى طابعة "${targetPrinter}" بمقاس ${sheetWidthMm}×${sheetHeightMm} مم بدون تدخل المتصفح.`,
+      });
+    } catch (err: any) {
+      console.error(err);
+      setPrintBanner({
+        type: 'error',
+        text: `⚠️ تعذر الإرسال المباشر إلى الطابعة "${targetPrinter}": ${err?.message || 'تأكد من تشغيل التطبيق عبر تشغيل_التطبيق.bat وأن الطابعة متصلة'}`,
+      });
+    } finally {
+      setExporting(false);
+      setExportType(null);
+    }
+  };
+
+  // Download Raw ZPL File (.zpl)
+  const handleDownloadZpl = async () => {
+    if (expandedProducts.length === 0) {
+      alert('الرجاء تحديد كمية ملصق واحد على الأقل للتصدير');
+      return;
+    }
+
+    setExporting(true);
+    setExportType('zpl');
+    setProgress({ current: 0, total: totalItems });
+
+    try {
+      const zplData = await buildZplBatch(
+        renderTemplate,
+        expandedProducts,
+        mappings,
+        pageConfig,
+        (current, total) => setProgress({ current, total })
+      );
+      const safeName = (template.name || 'PriceTags').replace(/[/\\?%*:|"<>]/g, '_');
+      downloadFile(
+        zplData,
+        `${safeName}_${expandedProducts.length}Tags_${sheetWidthMm}x${sheetHeightMm}.zpl`,
+        'text/plain;charset=utf-8'
+      );
+    } catch (err) {
+      console.error(err);
+      alert('حدث خطأ أثناء إنشاء ملف ZPL');
+    } finally {
+      setExporting(false);
+      setExportType(null);
+    }
+  };
+
+  // Handle Direct Browser Print with Exact @page Millimeter Sizing (Ideal for Standard A4 Printers)
   const handleBrowserPrint = async () => {
     if (expandedProducts.length === 0) {
       alert('الرجاء تحديد كمية ملصق واحد على الأقل للطباعة');
@@ -339,19 +645,116 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     setProgress({ current: 0, total: totalItems });
 
     try {
-      // Generate exact 300 DPI print-ready PDF blob
-      const blob = await exportToPdf(
-        renderTemplate,
-        expandedProducts,
-        mappings,
-        pageConfig,
-        gridConfig,
-        (current, total) => setProgress({ current, total })
-      );
+      const targetDpi = pageConfig.printDpi || 300;
+      const drawWidthMm = isSingleLabelMode ? calculatedGrid.gridWidthMm : gridConfig.tagWidthMm;
+      const drawHeightMm = isSingleLabelMode ? calculatedGrid.gridHeightMm : gridConfig.tagHeightMm;
+      const rotation = isSingleLabelMode ? pageConfig.printRotation || 0 : 0;
+      const swapAxes = rotation === 90 || rotation === 270;
+      const offX = isSingleLabelMode ? pageConfig.printOffsetXMm || 0 : 0;
+      const offY = isSingleLabelMode ? pageConfig.printOffsetYMm || 0 : 0;
+      const pageW = swapAxes ? calculatedGrid.pageHeightMm : calculatedGrid.pageWidthMm;
+      const pageH = swapAxes ? calculatedGrid.pageWidthMm : calculatedGrid.pageHeightMm;
 
-      const blobUrl = URL.createObjectURL(blob);
+      // Render unique products once and reuse data URLs for multiple copies
+      const renderedByKey = new Map<string, string>();
+      const itemDataUrls: string[] = [];
 
-      // Create hidden iframe to trigger print dialog directly with the PDF content
+      for (let i = 0; i < totalItems; i++) {
+        const item = expandedProducts[i] || products[0] || { id: `default_${i}` };
+        const cacheKey = item.id || JSON.stringify(item);
+        let dataUrl = renderedByKey.get(cacheKey);
+        if (!dataUrl) {
+          const canvas = await renderTagToCanvas(renderTemplate, item, mappings, targetDpi, {
+            thermalMonochrome: Boolean(pageConfig.thermalMonochrome),
+          });
+          const finalCanvas = rotation ? rotateCanvas(canvas, rotation) : canvas;
+          dataUrl = finalCanvas.toDataURL('image/png');
+          renderedByKey.set(cacheKey, dataUrl);
+        }
+        itemDataUrls.push(dataUrl);
+        setProgress({ current: i + 1, total: totalItems });
+      }
+
+      const pagesHtml: string[] = [];
+      let itemIdx = 0;
+
+      for (let p = 0; p < totalPages; p++) {
+        const tagsHtml: string[] = [];
+        for (let r = 0; r < calculatedGrid.rows; r++) {
+          for (let c = 0; c < calculatedGrid.columns; c++) {
+            if (itemIdx >= totalItems) break;
+            let posX = calculatedGrid.offsetX + c * (drawWidthMm + gridConfig.gapXMm);
+            let posY = calculatedGrid.offsetY + r * (drawHeightMm + gridConfig.gapYMm);
+            let imgW = drawWidthMm;
+            let imgH = drawHeightMm;
+            if (swapAxes) {
+              posX = calculatedGrid.offsetY;
+              posY = calculatedGrid.offsetX;
+              imgW = drawHeightMm;
+              imgH = drawWidthMm;
+            }
+            posX += offX;
+            posY += offY;
+            const cropBorder =
+              gridConfig.cropMarks && !isSingleLabelMode
+                ? `outline: 0.15mm dashed ${gridConfig.cropMarkColor || '#94a3b8'};`
+                : '';
+
+            tagsHtml.push(
+              `<img src="${itemDataUrls[itemIdx]}" alt="" style="position:absolute;left:${posX}mm;top:${posY}mm;width:${imgW}mm;height:${imgH}mm;object-fit:fill;display:block;${cropBorder}" />`
+            );
+            itemIdx++;
+          }
+          if (itemIdx >= totalItems) break;
+        }
+        pagesHtml.push(`<div class="print-sheet">${tagsHtml.join('')}</div>`);
+      }
+
+      const printHtml = `<!doctype html>
+<html dir="ltr">
+<head>
+  <meta charset="utf-8" />
+  <title></title>
+  <style>
+    @page {
+      size: ${pageW}mm ${pageH}mm;
+      margin: 0;
+    }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html, body {
+      width: ${pageW}mm;
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+    }
+    .print-sheet {
+      position: relative;
+      width: ${pageW}mm;
+      height: ${pageH}mm;
+      overflow: hidden;
+      background: #ffffff;
+      page-break-after: always;
+      break-after: page;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .print-sheet:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+  </style>
+</head>
+<body>
+  ${pagesHtml.join('\n  ')}
+</body>
+</html>`;
+
       const iframe = document.createElement('iframe');
       iframe.style.position = 'fixed';
       iframe.style.right = '0';
@@ -360,34 +763,45 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       iframe.style.height = '0';
       iframe.style.border = 'none';
       iframe.style.visibility = 'hidden';
-      iframe.src = blobUrl;
-
       document.body.appendChild(iframe);
 
-      iframe.onload = () => {
+      const iframeDoc = iframe.contentWindow?.document;
+      if (!iframeDoc || !iframe.contentWindow) {
+        throw new Error('Print iframe unavailable');
+      }
+
+      iframeDoc.open();
+      iframeDoc.write(printHtml);
+      iframeDoc.close();
+
+      // Wait for all high-res images inside print iframe to finish decoding
+      const imgs = Array.from(iframeDoc.images);
+      await Promise.all(
+        imgs.map((img) =>
+          img.complete
+            ? Promise.resolve()
+            : new Promise<void>((res) => {
+                img.onload = () => res();
+                img.onerror = () => res();
+              })
+        )
+      );
+      await new Promise((res) => setTimeout(res, 60));
+
+      setExporting(false);
+      setExportType(null);
+
+      iframe.contentWindow.focus();
+      iframe.contentWindow.print();
+
+      setTimeout(() => {
         try {
-          iframe.contentWindow?.focus();
-          iframe.contentWindow?.print();
-        } catch (e) {
-          // Fallback: open print window if iframe print is restricted by browser
-          const printWindow = window.open(blobUrl, '_blank');
-          if (printWindow) {
-            printWindow.focus();
-            printWindow.print();
-          }
-        } finally {
-          setTimeout(() => {
-            try {
-              document.body.removeChild(iframe);
-              URL.revokeObjectURL(blobUrl);
-            } catch (err) {}
-          }, 60000);
-        }
-      };
+          document.body.removeChild(iframe);
+        } catch (err) {}
+      }, 60000);
     } catch (err) {
       console.error(err);
       alert('حدث خطأ أثناء تجهيز ورقة الطباعة');
-    } finally {
       setExporting(false);
       setExportType(null);
     }
@@ -430,6 +844,147 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           >
             <X className="w-5 h-5" />
           </button>
+        </div>
+
+        {/* Quick Printer Type & 60×40 mm Paper Preset Bar */}
+        <div className="px-4 sm:px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-brand-50/40 dark:bg-slate-900/80 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <span className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">
+              نوع الطابعة والورق:
+            </span>
+
+            <button
+              type="button"
+              onClick={apply60x40LabelPrinterPreset}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                pageConfig.pageSize === 'Label_60x40' && isSingleLabelMode
+                  ? 'bg-brand-600 text-white border-brand-500 shadow-md shadow-brand-600/25'
+                  : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-brand-400'
+              }`}
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>طابعة ملصقات / باركود (ورق 60 × 40 مم)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={apply60x40OnA4SheetPreset}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                pageConfig.pageSize === 'A4' &&
+                !isSingleLabelMode &&
+                gridConfig.tagWidthMm === 60 &&
+                gridConfig.tagHeightMm === 40
+                  ? 'bg-brand-600 text-white border-brand-500 shadow-md shadow-brand-600/25'
+                  : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-brand-400'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>ورق A4 مقسم بطاقات (60 × 40 مم)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handlePageSizeChange('A4')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                pageConfig.pageSize === 'A4' &&
+                !isSingleLabelMode &&
+                (gridConfig.tagWidthMm !== 60 || gridConfig.tagHeightMm !== 40 || (template.widthMm === 60 && template.heightMm === 40))
+                  ? 'bg-slate-800 dark:bg-slate-700 text-white border-slate-700'
+                  : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700 hover:border-slate-400'
+              }`}
+            >
+              <span>ورق A4 حسب مقاس القالب ({template.widthMm}×{template.heightMm})</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {isSingleLabelMode && (
+              <div className="flex items-center gap-1.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1">
+                <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                  الطابعة المباشرة:
+                </span>
+                <select
+                  value={pageConfig.printerName || selectedPrinterObj?.name || ''}
+                  onChange={(e) =>
+                    setPageConfig((prev) => ({ ...prev, printerName: e.target.value }))
+                  }
+                  className="bg-transparent text-[11px] font-bold text-slate-800 dark:text-slate-100 focus:outline-none max-w-[200px]"
+                >
+                  {localPrinters.length === 0 ? (
+                    <option value="">جاري البحث / غير متاح</option>
+                  ) : (
+                    localPrinters.map((p) => (
+                      <option key={p.name} value={p.name} className="bg-white dark:bg-slate-900">
+                        {p.isZpl ? '🏷️ ' : '🖨️ '}
+                        {p.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <button
+                  type="button"
+                  onClick={refreshPrinters}
+                  disabled={loadingPrinters}
+                  className="p-0.5 text-slate-500 hover:text-brand-600 dark:hover:text-brand-400 transition-colors"
+                  title="تحديث قائمة الطابعات المثبتة"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingPrinters ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            )}
+
+            {isSingleLabelMode && (
+              <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-[11px] font-bold text-slate-800 dark:text-slate-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(pageConfig.thermalMonochrome)}
+                  onChange={(e) =>
+                    setPageConfig((prev) => ({ ...prev, thermalMonochrome: e.target.checked }))
+                  }
+                  className="rounded border-slate-300 text-brand-600 focus:ring-0"
+                />
+                <span>طباعة حرارية أبيض وأسود حاد</span>
+              </label>
+            )}
+
+            {isSingleLabelMode && (
+              <button
+                type="button"
+                onClick={() =>
+                  setPageConfig((prev) => ({
+                    ...prev,
+                    printRotation: ((((prev.printRotation || 0) + 90) % 360) as 0 | 90 | 180 | 270),
+                  }))
+                }
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all ${
+                  pageConfig.printRotation
+                    ? 'bg-amber-500 border-amber-400 text-slate-950'
+                    : 'bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                }`}
+                title="إذا خرج الملصق مقلوباً أو بالعرض على الطابعة، اضغط لتدوير اتجاه الطباعة 90 درجة"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>تدوير الطباعة: {pageConfig.printRotation || 0}°</span>
+              </button>
+            )}
+
+            {isSingleLabelMode &&
+              onUpdateTemplate &&
+              (Math.round(template.widthMm) !== Math.round(sheetWidthMm) ||
+                Math.round(template.heightMm) !== Math.round(sheetHeightMm)) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateTemplate(rescaleTemplateToSize(template, sheetWidthMm, sheetHeightMm))
+                  }
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold shadow-sm transition-all"
+                  title="تحجيم القالب وعناصره لتطابق مقاس الملصق بدون تمدد"
+                >
+                  <Maximize2 className="w-3 h-3" />
+                  <span>ملاءمة التصميم لـ {sheetWidthMm}×{sheetHeightMm} مم</span>
+                </button>
+              )}
+          </div>
         </div>
 
         {/* Content Body: Sidebar Settings + Interactive Sheet Preview */}
@@ -745,46 +1300,386 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             {/* Tab 2: Layout & Paper Settings */}
             {activeTab === 'layout' && (
               <div className="flex-1 p-4 overflow-y-auto space-y-5 select-none">
+                {/* Printer Type Selector */}
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                    نوع الطابعة المستخدمة
+                  </label>
+                  <div className="grid grid-cols-2 gap-2 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={apply60x40LabelPrinterPreset}
+                      className={`py-2 px-2 text-[11px] font-bold rounded-lg transition-all ${
+                        isSingleLabelMode
+                          ? 'bg-brand-600 text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      🏷️ طابعة ملصقات / باركود
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handlePageSizeChange('A4')}
+                      className={`py-2 px-2 text-[11px] font-bold rounded-lg transition-all ${
+                        !isSingleLabelMode
+                          ? 'bg-brand-600 text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      🖨️ طابعة ورق عادي (A4)
+                    </button>
+                  </div>
+                </div>
+
                 {/* Target Paper Selection */}
                 <div className="space-y-2.5">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">قياس ورقة الطباعة</label>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                    قياس ورقة / ملصق الطابعة
+                  </label>
                   <select
                     value={pageConfig.pageSize}
                     onChange={(e) => handlePageSizeChange(e.target.value as PageSize)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
                   >
-                    <option value="A4">A4 (210 × 297 مم) - الأكثر استخداماً</option>
-                    <option value="A3">A3 (297 × 420 مم) - ورق عريض</option>
-                    <option value="A5">A5 (148 × 210 مم)</option>
-                    <option value="Letter">Letter (216 × 279 مم)</option>
-                    <option value="Roll_58mm">رول حراري 58 مم (Thermal Roll)</option>
-                    <option value="Roll_80mm">رول حراري 80 مم (Thermal Roll)</option>
-                    <option value="Roll_100mm">رول حراري 100 مم (Thermal Roll)</option>
+                    <optgroup label="ملصقات طابعات الباركود والحرارية (ملصق لكل صفحة)">
+                      <option value="Label_60x40">ملصق 60 × 40 مم (الأكثر شيوعاً للسوبرماركت)</option>
+                      <option value="Label_50x30">ملصق 50 × 30 مم</option>
+                      <option value="Label_50x25">ملصق 50 × 25 مم</option>
+                      <option value="Label_40x30">ملصق 40 × 30 مم</option>
+                      <option value="Label_70x50">ملصق 70 × 50 مم</option>
+                      <option value="Label_80x50">ملصق 80 × 50 مم</option>
+                    </optgroup>
+                    <optgroup label="ورق قياسي (توزيع عدة بطاقات في الورقة)">
+                      <option value="A4">A4 (210 × 297 مم)</option>
+                      <option value="A5">A5 (148 × 210 مم)</option>
+                      <option value="A3">A3 (297 × 420 مم)</option>
+                      <option value="Letter">Letter (216 × 279 مم)</option>
+                    </optgroup>
+                    <optgroup label="رول حراري مستمر">
+                      <option value="Roll_58mm">رول حراري 58 مم</option>
+                      <option value="Roll_80mm">رول حراري 80 مم</option>
+                      <option value="Roll_100mm">رول حراري 100 مم</option>
+                    </optgroup>
+                    <optgroup label="مقاس خاص">
+                      <option value="Custom">مقاس ورق مخصص (تحديد العرض والارتفاع بالمليمتر)</option>
+                    </optgroup>
                   </select>
+
+                  {/* Custom Paper Size Inputs */}
+                  {pageConfig.pageSize === 'Custom' && (
+                    <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-brand-300 dark:border-brand-800/60 space-y-2">
+                      <span className="text-[11px] font-bold text-brand-700 dark:text-brand-300 block">
+                        أبعاد الورق المخصص (مم):
+                      </span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <span className="text-[10px] text-slate-500 block mb-0.5">العرض (مم):</span>
+                          <input
+                            type="number"
+                            min="15"
+                            max="600"
+                            value={sheetWidthMm}
+                            onChange={(e) =>
+                              applyCustomSheetDimensions(Number(e.target.value), sheetHeightMm)
+                            }
+                            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs font-mono font-bold text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-slate-500 block mb-0.5">الارتفاع (مم):</span>
+                          <input
+                            type="number"
+                            min="15"
+                            max="1200"
+                            value={sheetHeightMm}
+                            onChange={(e) =>
+                              applyCustomSheetDimensions(sheetWidthMm, Number(e.target.value))
+                            }
+                            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs font-mono font-bold text-slate-900 dark:text-white"
+                          />
+                        </div>
+                      </div>
+                      <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 pt-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={pageConfig.printerType === 'thermal_label'}
+                          onChange={(e) => {
+                            const asSingle = e.target.checked;
+                            setPageConfig((prev) => ({
+                              ...prev,
+                              printerType: asSingle ? 'thermal_label' : 'standard',
+                              margins: asSingle
+                                ? { top: 0, bottom: 0, left: 0, right: 0 }
+                                : prev.margins,
+                            }));
+                            if (asSingle) {
+                              setGridConfig((prev) => ({
+                                ...prev,
+                                tagWidthMm: sheetWidthMm,
+                                tagHeightMm: sheetHeightMm,
+                                gapXMm: 0,
+                                gapYMm: 0,
+                                cropMarks: false,
+                              }));
+                            }
+                          }}
+                          className="rounded border-slate-300 text-brand-600 focus:ring-0"
+                        />
+                        <span>ملصق مستقل واحد لكل صفحة (طابعة ملصقات)</span>
+                      </label>
+                    </div>
+                  )}
 
                   <div className="flex items-center gap-2 pt-1">
                     <button
-                      onClick={() => setPageConfig((prev) => ({ ...prev, orientation: 'portrait' }))}
+                      type="button"
+                      onClick={() => {
+                        const nextW = pageConfig.widthMm;
+                        const nextH = pageConfig.heightMm;
+                        setPageConfig((prev) => ({ ...prev, orientation: 'portrait' }));
+                        if (isSingleLabelMode) {
+                          setGridConfig((prev) => ({
+                            ...prev,
+                            tagWidthMm: Math.max(
+                              5,
+                              nextW - (pageConfig.margins.left + pageConfig.margins.right)
+                            ),
+                            tagHeightMm: Math.max(
+                              5,
+                              nextH - (pageConfig.margins.top + pageConfig.margins.bottom)
+                            ),
+                          }));
+                        }
+                      }}
                       className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
                         pageConfig.orientation === 'portrait'
                           ? 'bg-brand-600 border-brand-500 text-white'
                           : 'bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
-                      رأسي (Portrait)
+                      رأسي ({pageConfig.widthMm}×{pageConfig.heightMm})
                     </button>
                     <button
-                      onClick={() => setPageConfig((prev) => ({ ...prev, orientation: 'landscape' }))}
+                      type="button"
+                      onClick={() => {
+                        const nextW = pageConfig.heightMm;
+                        const nextH = pageConfig.widthMm;
+                        setPageConfig((prev) => ({ ...prev, orientation: 'landscape' }));
+                        if (isSingleLabelMode) {
+                          setGridConfig((prev) => ({
+                            ...prev,
+                            tagWidthMm: Math.max(
+                              5,
+                              nextW - (pageConfig.margins.left + pageConfig.margins.right)
+                            ),
+                            tagHeightMm: Math.max(
+                              5,
+                              nextH - (pageConfig.margins.top + pageConfig.margins.bottom)
+                            ),
+                          }));
+                        }
+                      }}
                       className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
                         pageConfig.orientation === 'landscape'
                           ? 'bg-brand-600 border-brand-500 text-white'
                           : 'bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
-                      أفقي (Landscape)
+                      أفقي ({pageConfig.heightMm}×{pageConfig.widthMm})
                     </button>
                   </div>
                 </div>
+
+                {/* Thermal / Barcode Printer Specific Settings */}
+                {isSingleLabelMode && (
+                  <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                        إعدادات طابعة الملصقات ({sheetWidthMm} × {sheetHeightMm} مم)
+                      </span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/20 text-amber-800 dark:text-amber-300 font-bold">
+                        1 ملصق / ورقة
+                      </span>
+                    </div>
+
+                    {/* Installed Printer & Darkness Controls */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                          طابعة الملصقات المثبتة (Direct ZPL):
+                        </span>
+                        <button
+                          type="button"
+                          onClick={refreshPrinters}
+                          disabled={loadingPrinters}
+                          className="text-[10px] font-bold text-brand-600 dark:text-brand-400 hover:underline flex items-center gap-1"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${loadingPrinters ? 'animate-spin' : ''}`} />
+                          <span>تحديث</span>
+                        </button>
+                      </div>
+                      <select
+                        value={pageConfig.printerName || selectedPrinterObj?.name || ''}
+                        onChange={(e) =>
+                          setPageConfig((prev) => ({ ...prev, printerName: e.target.value }))
+                        }
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
+                      >
+                        {localPrinters.length === 0 ? (
+                          <option value="">لم يتم العثور على طابعات محلية</option>
+                        ) : (
+                          localPrinters.map((p) => (
+                            <option key={p.name} value={p.name}>
+                              {p.isZpl ? '🏷️ [ZPL] ' : '🖨️ '}
+                              {p.name} ({p.portName})
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-bold text-slate-700 dark:text-slate-300">
+                          درجة حرارة / غمقان الطباعة (~SD):
+                        </span>
+                        <span className="font-mono font-bold text-amber-700 dark:text-amber-300">
+                          {pageConfig.thermalDarkness ?? 22} / 30
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="10"
+                        max="30"
+                        step="1"
+                        value={pageConfig.thermalDarkness ?? 22}
+                        onChange={(e) =>
+                          setPageConfig((prev) => ({
+                            ...prev,
+                            thermalDarkness: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full h-1.5 bg-amber-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-amber-600"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400 block">
+                        دقة رأس الطابعة (DPI):
+                      </span>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPageConfig((prev) => ({ ...prev, printDpi: 203 }))}
+                          className={`py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
+                            (pageConfig.printDpi || 203) === 203
+                              ? 'bg-amber-600 text-white border-amber-500'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                          }`}
+                        >
+                          203 DPI (Xprinter / Zebra)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPageConfig((prev) => ({ ...prev, printDpi: 300 }))}
+                          className={`py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
+                            pageConfig.printDpi === 300
+                              ? 'bg-amber-600 text-white border-amber-500'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                          }`}
+                        >
+                          300 DPI (دقة عالية)
+                        </button>
+                      </div>
+                    </div>
+
+                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(pageConfig.thermalMonochrome)}
+                        onChange={(e) =>
+                          setPageConfig((prev) => ({ ...prev, thermalMonochrome: e.target.checked }))
+                        }
+                        className="rounded border-slate-300 text-amber-600 focus:ring-0"
+                      />
+                      <span>تحويل الألوان إلى أسود نقي حاد (للطابعات الحرارية بدون حبر)</span>
+                    </label>
+
+                    {/* Rotation & Calibration for label printers */}
+                    <div className="space-y-1.5 pt-2 border-t border-amber-200/70 dark:border-amber-800/40">
+                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block">
+                        اتجاه الطباعة على الملصق (إذا خرج بالعرض أو مقلوب):
+                      </span>
+                      <div className="grid grid-cols-4 gap-1">
+                        {([0, 90, 180, 270] as const).map((deg) => (
+                          <button
+                            key={deg}
+                            type="button"
+                            onClick={() => setPageConfig((prev) => ({ ...prev, printRotation: deg }))}
+                            className={`py-1.5 rounded-lg text-[11px] font-bold font-mono border transition-all ${
+                              (pageConfig.printRotation || 0) === deg
+                                ? 'bg-amber-600 text-white border-amber-500'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                            }`}
+                          >
+                            {deg}°
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block">
+                        معايرة الإزاحة (مم) لو الطباعة مزاحة عن الملصق:
+                      </span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <span className="text-[10px] text-slate-500 block mb-0.5">أفقي (X):</span>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min="-20"
+                            max="20"
+                            value={pageConfig.printOffsetXMm || 0}
+                            onChange={(e) =>
+                              setPageConfig((prev) => ({
+                                ...prev,
+                                printOffsetXMm: Number(e.target.value) || 0,
+                              }))
+                            }
+                            className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-mono font-bold text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-slate-500 block mb-0.5">رأسي (Y):</span>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min="-20"
+                            max="20"
+                            value={pageConfig.printOffsetYMm || 0}
+                            onChange={(e) =>
+                              setPageConfig((prev) => ({
+                                ...prev,
+                                printOffsetYMm: Number(e.target.value) || 0,
+                              }))
+                            }
+                            className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-mono font-bold text-slate-900 dark:text-white"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed bg-white/90 dark:bg-slate-950/70 p-2.5 rounded-lg border border-emerald-300/70 dark:border-slate-800 space-y-1">
+                      <div className="font-bold text-emerald-700 dark:text-emerald-400">
+                        ⚡ طباعة ZPL مباشرة بدون حوار المتصفح:
+                      </div>
+                      <div>
+                        عند الضغط على <strong>طباعة مباشرة على الطابعة</strong> سيتم إرسال الأوامر بلغة <strong>ZPL II</strong> مباشرة إلى طابعتك بالأبعاد الدقيقة (<strong>{sheetWidthMm} × {sheetHeightMm} مم</strong>) بكل الرسومات والحدود والباركود بدون مرور على إعدادات المتصفح أو تعريف ويندوز.
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Margins */}
                 <div className="space-y-2">
@@ -961,7 +1856,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               ) : (
                 <div
                   style={{
-                    width: '380px',
+                    width: '100%',
+                    maxWidth: sheetWidthMm >= sheetHeightMm ? '420px' : '360px',
                     aspectRatio: `${sheetWidthMm} / ${sheetHeightMm}`,
                     backgroundColor: '#ffffff',
                     boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.3)',
@@ -977,17 +1873,19 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       if (globalIdx >= totalItems) return null;
 
                       const tagImg = renderedTags[tagIdxInPage];
+                      const effTagW = isSingleLabelMode ? calculatedGrid.gridWidthMm : gridConfig.tagWidthMm;
+                      const effTagH = isSingleLabelMode ? calculatedGrid.gridHeightMm : gridConfig.tagHeightMm;
 
                       const leftPercent =
-                        ((calculatedGrid.offsetX + cIdx * (gridConfig.tagWidthMm + gridConfig.gapXMm)) /
+                        ((calculatedGrid.offsetX + cIdx * (effTagW + gridConfig.gapXMm)) /
                           sheetWidthMm) *
                         100;
                       const topPercent =
-                        ((calculatedGrid.offsetY + rIdx * (gridConfig.tagHeightMm + gridConfig.gapYMm)) /
+                        ((calculatedGrid.offsetY + rIdx * (effTagH + gridConfig.gapYMm)) /
                           sheetHeightMm) *
                         100;
-                      const widthPercent = (gridConfig.tagWidthMm / sheetWidthMm) * 100;
-                      const heightPercent = (gridConfig.tagHeightMm / sheetHeightMm) * 100;
+                      const widthPercent = (effTagW / sheetWidthMm) * 100;
+                      const heightPercent = (effTagH / sheetHeightMm) * 100;
 
                       return (
                         <div
@@ -1005,12 +1903,12 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                             <img
                               src={tagImg}
                               alt="Tag"
-                              className="w-full h-full object-contain pointer-events-none"
+                              className={`w-full h-full ${isSingleLabelMode ? 'object-fill' : 'object-contain'} pointer-events-none`}
                             />
                           )}
 
                           {/* Preview Crop Marks */}
-                          {gridConfig.cropMarks && (
+                          {gridConfig.cropMarks && !isSingleLabelMode && (
                             <div className="absolute inset-0 border border-slate-300/50 pointer-events-none" />
                           )}
                         </div>
@@ -1028,20 +1926,68 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           </div>
         </div>
 
-        {/* Modal Footer: Action Buttons (PDF, Word, Direct Print) */}
+        {/* Direct Print Status Banner */}
+        {printBanner && (
+          <div
+            className={`px-6 py-2.5 text-xs font-bold flex items-center justify-between gap-2 border-t ${
+              printBanner.type === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-950/70 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                : 'bg-rose-50 dark:bg-rose-950/70 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+            }`}
+          >
+            <span>{printBanner.text}</span>
+            <button
+              type="button"
+              onClick={() => setPrintBanner(null)}
+              className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Modal Footer: Action Buttons (Direct ZPL, PDF, Word, Browser Print) */}
         <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/80 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-2">
             {exporting && (
               <div className="flex items-center gap-2 text-xs font-semibold text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/60 px-3 py-1.5 rounded-lg border border-brand-200 dark:border-brand-800/50">
                 <div className="w-4 h-4 border-2 border-brand-600 dark:border-brand-400 border-t-transparent rounded-full animate-spin" />
                 <span>
-                  جاري التصدير بدقة 300 DPI ({progress.current} / {progress.total})...
+                  {exportType === 'zpl'
+                    ? `جاري إرسال أوامر ZPL للطابعة (${progress.current} / ${progress.total})...`
+                    : `جاري التصدير بدقة ${pageConfig.printDpi || 300} DPI (${progress.current} / ${progress.total})...`}
                 </span>
               </div>
             )}
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {isSingleLabelMode && (
+              <button
+                onClick={handleDirectZplPrint}
+                disabled={exporting || expandedProducts.length === 0 || !selectedPrinterObj}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/30 hover:scale-[1.02] active:scale-[0.98] transition-all disabled:opacity-50"
+                title="إرسال مباشر لأوامر ZPL إلى الطابعة بدون حوار المتصفح"
+              >
+                <Printer className="w-4 h-4" />
+                <span>
+                  طباعة مباشرة على الطابعة ({pageConfig.printerName || selectedPrinterObj?.name || 'ZPL'})
+                </span>
+              </button>
+            )}
+
+            {isSingleLabelMode && (
+              <button
+                onClick={handleDownloadZpl}
+                disabled={exporting || expandedProducts.length === 0}
+                className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/70 border border-amber-200 dark:border-amber-700/60 text-amber-800 dark:text-amber-300 text-xs font-bold transition-all disabled:opacity-50"
+                title="تنزيل أوامر الطابعة كملف .zpl"
+              >
+                <FileDown className="w-4 h-4" />
+                <span>ملف ZPL</span>
+              </button>
+            )}
+
             {/* Word .docx Export */}
             <button
               onClick={handleExportDocx}
@@ -1059,17 +2005,17 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold transition-all disabled:opacity-50"
             >
               <Printer className="w-4 h-4 text-slate-600 dark:text-slate-300" />
-              <span>طباعة مباشرة ({expandedProducts.length} ملصق)</span>
+              <span>{isSingleLabelMode ? 'طباعة عبر المتصفح' : `طباعة مباشرة (${expandedProducts.length} ملصق)`}</span>
             </button>
 
             {/* High-Res PDF Export */}
             <button
               onClick={handleExportPdf}
               disabled={exporting || expandedProducts.length === 0}
-              className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 text-white text-xs font-bold shadow-lg shadow-brand-600/30 hover:scale-[1.02] active:scale-[0.98] transition-all disabled:opacity-50"
+              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 text-white text-xs font-bold shadow-lg shadow-brand-600/30 hover:scale-[1.02] active:scale-[0.98] transition-all disabled:opacity-50"
             >
               <FileDown className="w-4 h-4" />
-              <span>تحميل PDF عالي الدقة ({expandedProducts.length} ملصق - 300 DPI)</span>
+              <span>تحميل PDF ({expandedProducts.length} ملصق)</span>
             </button>
           </div>
         </div>

@@ -132,7 +132,23 @@ export interface PageMargin {
   right: number;
 }
 
-export type PageSize = 'A4' | 'A3' | 'A5' | 'Letter' | 'Roll_58mm' | 'Roll_80mm' | 'Roll_100mm' | 'Custom';
+export type PageSize =
+  | 'A4'
+  | 'A3'
+  | 'A5'
+  | 'Letter'
+  | 'Label_60x40'
+  | 'Label_50x30'
+  | 'Label_50x25'
+  | 'Label_40x30'
+  | 'Label_70x50'
+  | 'Label_80x50'
+  | 'Roll_58mm'
+  | 'Roll_80mm'
+  | 'Roll_100mm'
+  | 'Custom';
+
+export type PrinterType = 'standard' | 'thermal_label';
 
 export interface PageConfig {
   pageSize: PageSize;
@@ -140,6 +156,14 @@ export interface PageConfig {
   widthMm: number;
   heightMm: number;
   margins: PageMargin;
+  printerType?: PrinterType;
+  printerName?: string;
+  thermalMonochrome?: boolean;
+  thermalDarkness?: number;
+  printDpi?: 203 | 300;
+  printRotation?: 0 | 90 | 180 | 270;
+  printOffsetXMm?: number;
+  printOffsetYMm?: number;
 }
 
 export interface GridConfig {

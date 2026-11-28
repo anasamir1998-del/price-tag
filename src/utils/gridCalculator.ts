@@ -8,8 +8,32 @@ export function calculateGrid(page: PageConfig, grid: GridConfig): CalculatedGri
   const pageWidth = isPortrait ? page.widthMm : page.heightMm;
   const pageHeight = isPortrait ? page.heightMm : page.widthMm;
 
-  const availableWidth = pageWidth - (page.margins.left + page.margins.right);
-  const availableHeight = pageHeight - (page.margins.top + page.margins.bottom);
+  const availableWidth = Math.max(1, pageWidth - (page.margins.left + page.margins.right));
+  const availableHeight = Math.max(1, pageHeight - (page.margins.top + page.margins.bottom));
+
+  // Dedicated single die-cut label roll (e.g. 60×40 mm thermal label printer): strictly 1 sticker per label page
+  if (page.pageSize.startsWith('Label_') || page.printerType === 'thermal_label') {
+    const tagW = Math.min(grid.tagWidthMm, availableWidth);
+    const tagH = Math.min(grid.tagHeightMm, availableHeight);
+    const offsetX = grid.centerGridOnPage
+      ? Math.max(page.margins.left, (pageWidth - tagW) / 2)
+      : page.margins.left;
+    const offsetY = grid.centerGridOnPage
+      ? Math.max(page.margins.top, (pageHeight - tagH) / 2)
+      : page.margins.top;
+
+    return {
+      columns: 1,
+      rows: 1,
+      tagsPerPage: 1,
+      gridWidthMm: tagW,
+      gridHeightMm: tagH,
+      offsetX,
+      offsetY,
+      pageWidthMm: pageWidth,
+      pageHeightMm: pageHeight,
+    };
+  }
 
   // If thermal continuous roll, 1 tag per row or column
   if (page.pageSize.startsWith('Roll_')) {

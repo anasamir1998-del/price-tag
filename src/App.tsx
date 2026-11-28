@@ -27,6 +27,7 @@ import { ProductManagerModal } from './components/ProductManagerModal';
 import { QuickPriceEditorModal } from './components/QuickPriceEditorModal';
 import { MobileConnectModal } from './components/MobileConnectModal';
 import { DashboardView } from './components/Dashboard/DashboardView';
+import { rescaleTemplateToSize } from './utils/tagRenderer';
 
 export const App: React.FC = () => {
   // View Mode: 'dashboard' | 'editor'
@@ -498,12 +499,16 @@ export const App: React.FC = () => {
           isOpen={isPresetSizesOpen}
           onClose={() => setIsPresetSizesOpen(false)}
           template={template}
-          onSelectSize={(w, h) => {
-            handleUpdateTemplate({
-              ...template,
-              widthMm: w,
-              heightMm: h,
-            });
+          onSelectSize={(w, h, rescale = true) => {
+            if (rescale) {
+              handleUpdateTemplate(rescaleTemplateToSize(template, w, h));
+            } else {
+              handleUpdateTemplate({
+                ...template,
+                widthMm: w,
+                heightMm: h,
+              });
+            }
           }}
         />
       )}

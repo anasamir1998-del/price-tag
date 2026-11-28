@@ -52,8 +52,14 @@ export async function exportToDocx(
   const grid = calculateGrid(pageConfig, gridConfig);
   const totalItems = Math.max(1, items.length);
 
-  const cellWidthTwips = mmToTwips(gridConfig.tagWidthMm);
-  const cellHeightTwips = mmToTwips(gridConfig.tagHeightMm);
+  const isSingleLabel =
+    pageConfig.pageSize.startsWith('Label_') || pageConfig.printerType === 'thermal_label';
+  const drawWidthMm = isSingleLabel ? grid.gridWidthMm : gridConfig.tagWidthMm;
+  const drawHeightMm = isSingleLabel ? grid.gridHeightMm : gridConfig.tagHeightMm;
+  const targetDpi = pageConfig.printDpi || PRINT_DPI;
+
+  const cellWidthTwips = mmToTwips(drawWidthMm);
+  const cellHeightTwips = mmToTwips(drawHeightMm);
 
   const marginTwips = {
     top: mmToTwips(pageConfig.margins.top),
@@ -92,7 +98,9 @@ export async function exportToDocx(
       for (let c = 0; c < grid.columns; c++) {
         if (currentItemIndex < totalItems) {
           const item = items[currentItemIndex];
-          const canvas = await renderTagToCanvas(template, item, mappings, PRINT_DPI);
+          const canvas = await renderTagToCanvas(template, item, mappings, targetDpi, {
+            thermalMonochrome: Boolean(pageConfig.thermalMonochrome),
+          });
           const imageBuffer = await canvasToBuffer(canvas);
 
           cells.push(
@@ -115,8 +123,8 @@ export async function exportToDocx(
                       data: imageBuffer,
                       type: 'png',
                       transformation: {
-                        width: mmToPx(gridConfig.tagWidthMm, 96),
-                        height: mmToPx(gridConfig.tagHeightMm, 96),
+                        width: mmToPx(drawWidthMm, 96),
+                        height: mmToPx(drawHeightMm, 96),
                       },
                     }),
                   ],

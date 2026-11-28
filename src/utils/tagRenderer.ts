@@ -257,11 +257,16 @@ export async function renderTagToCanvas(
   template: TagTemplate,
   item?: ProductItem,
   mappings?: FieldMapping[],
-  dpi: number = PRINT_DPI
+  dpi: number = PRINT_DPI,
+  options?: { thermalMonochrome?: boolean }
 ): Promise<HTMLCanvasElement> {
+  const effectiveTemplate = options?.thermalMonochrome
+    ? toThermalMonochromeTemplate(template)
+    : template;
+
   const canvas = document.createElement('canvas');
-  const widthPx = Math.round(mmToPx(template.widthMm, dpi));
-  const heightPx = Math.round(mmToPx(template.heightMm, dpi));
+  const widthPx = Math.round(mmToPx(effectiveTemplate.widthMm, dpi));
+  const heightPx = Math.round(mmToPx(effectiveTemplate.heightMm, dpi));
 
   canvas.width = widthPx;
   canvas.height = heightPx;
@@ -275,25 +280,25 @@ export async function renderTagToCanvas(
 
   // 1. Render Background
   ctx.save();
-  if (template.borderRadius && template.borderRadius > 0) {
-    const radiusPx = mmToPx(template.borderRadius, dpi);
+  const cardRadiusPx = effectiveTemplate.borderRadius ? mmToPx(effectiveTemplate.borderRadius, dpi) : 0;
+  if (cardRadiusPx > 0) {
     ctx.beginPath();
-    ctx.roundRect(0, 0, widthPx, heightPx, radiusPx);
+    ctx.roundRect(0, 0, widthPx, heightPx, cardRadiusPx);
     ctx.clip();
   }
 
-  ctx.fillStyle = template.backgroundColor || '#ffffff';
+  ctx.fillStyle = effectiveTemplate.backgroundColor || '#ffffff';
   ctx.fillRect(0, 0, widthPx, heightPx);
 
   // Background Watermark Image if present
-  if (template.backgroundImage) {
+  if (effectiveTemplate.backgroundImage) {
     try {
       const bgImg = new Image();
-      bgImg.src = template.backgroundImage;
-      const scale = template.watermarkScale !== undefined ? template.watermarkScale : 0.7;
+      bgImg.src = effectiveTemplate.backgroundImage;
+      const scale = effectiveTemplate.watermarkScale !== undefined ? effectiveTemplate.watermarkScale : 0.7;
       if (bgImg.complete) {
         ctx.save();
-        ctx.globalAlpha = template.watermarkOpacity !== undefined ? template.watermarkOpacity : 0.15;
+        ctx.globalAlpha = effectiveTemplate.watermarkOpacity !== undefined ? effectiveTemplate.watermarkOpacity : 0.15;
         const imgRatio = bgImg.width / (bgImg.height || 1);
         let dw = widthPx * scale;
         let dh = dw / imgRatio;
@@ -309,7 +314,7 @@ export async function renderTagToCanvas(
         await new Promise<void>((resolve) => {
           bgImg.onload = () => {
             ctx.save();
-            ctx.globalAlpha = template.watermarkOpacity !== undefined ? template.watermarkOpacity : 0.15;
+            ctx.globalAlpha = effectiveTemplate.watermarkOpacity !== undefined ? effectiveTemplate.watermarkOpacity : 0.15;
             const imgRatio = bgImg.width / (bgImg.height || 1);
             let dw = widthPx * scale;
             let dh = dw / imgRatio;
@@ -328,19 +333,11 @@ export async function renderTagToCanvas(
       }
     } catch (e) {}
   }
-
-  // Background Border if present
-  if (template.borderWidth && template.borderWidth > 0) {
-    const borderWidthPx = mmToPx(template.borderWidth, dpi);
-    ctx.lineWidth = borderWidthPx;
-    ctx.strokeStyle = template.borderColor || '#e2e8f0';
-    ctx.strokeRect(borderWidthPx / 2, borderWidthPx / 2, widthPx - borderWidthPx, heightPx - borderWidthPx);
-  }
   ctx.restore();
 
   // 2. Sort Elements by zIndex
-  const sortedElements = [...template.elements]
-    .filter((el) => shouldRenderTagElement(el, template, item, mappings))
+  const sortedElements = [...effectiveTemplate.elements]
+    .filter((el) => shouldRenderTagElement(el, effectiveTemplate, item, mappings))
     .sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0));
 
   // 3. Render Each Element
@@ -633,6 +630,37 @@ export async function renderTagToCanvas(
     ctx.restore();
   }
 
+  // 4. Outer Card Border drawn on top so rounded borders stay crisp and uncovered
+  if (effectiveTemplate.borderWidth && effectiveTemplate.borderWidth > 0) {
+    const borderWidthPx = mmToPx(effectiveTemplate.borderWidth, dpi);
+    ctx.save();
+    ctx.lineWidth = borderWidthPx;
+    ctx.strokeStyle = effectiveTemplate.borderColor || '#e2e8f0';
+    ctx.beginPath();
+    if (cardRadiusPx > 0) {
+      ctx.roundRect(
+        borderWidthPx / 2,
+        borderWidthPx / 2,
+        Math.max(0, widthPx - borderWidthPx),
+        Math.max(0, heightPx - borderWidthPx),
+        Math.max(0, cardRadiusPx - borderWidthPx / 2)
+      );
+    } else {
+      ctx.rect(
+        borderWidthPx / 2,
+        borderWidthPx / 2,
+        Math.max(0, widthPx - borderWidthPx),
+        Math.max(0, heightPx - borderWidthPx)
+      );
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  if (options?.thermalMonochrome) {
+    applyThermalMonochromeToCanvas(canvas);
+  }
+
   return canvas;
 }
 
@@ -920,4 +948,263 @@ export async function downloadTemplateSvg(
   const svgContent = await renderTagToSvg(template, item, mappings);
   const safeName = (template.name || 'template').replace(/[/\\?%*:|"<>]/g, '_');
   downloadFile(svgContent, `${safeName}.svg`, 'image/svg+xml;charset=utf-8');
+}
+
+function isLightHexColor(color?: string): boolean {
+  if (!color || color === 'transparent') return true;
+  const hex = color.trim().replace('#', '');
+  if (!/^[0-9a-fA-F]{3,6}$/.test(hex)) return false;
+  const full =
+    hex.length === 3
+      ? hex
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : hex.slice(0, 6);
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.72;
+}
+
+const BAYER_4X4 = [
+  [0, 8, 2, 10],
+  [12, 4, 14, 6],
+  [3, 11, 1, 9],
+  [15, 7, 13, 5],
+];
+
+/**
+ * Converts a rendered canvas in-place into pure 1-bit black & white (#000000 / #ffffff)
+ * using ordered Bayer dithering for mid-light grays so all graphics, borders, and images
+ * print crisply on 1-bit thermal barcode/label printers.
+ */
+export function applyThermalMonochromeToCanvas(canvas: HTMLCanvasElement): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  try {
+    const w = canvas.width;
+    const h = canvas.height;
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+
+    for (let y = 0; y < h; y++) {
+      const bayerRow = BAYER_4X4[y & 3];
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        const alpha = data[idx + 3];
+        let isBlack = false;
+
+        if (alpha >= 64) {
+          const a = alpha / 255;
+          const r = data[idx] * a + 255 * (1 - a);
+          const g = data[idx + 1] * a + 255 * (1 - a);
+          const b = data[idx + 2] * a + 255 * (1 - a);
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+
+          if (lum <= 165) {
+            isBlack = true;
+          } else if (lum < 242) {
+            const darkness = (242 - lum) / (242 - 165);
+            const threshold = (bayerRow[x & 3] + 0.5) / 16;
+            isBlack = darkness > threshold;
+          }
+        }
+
+        const val = isBlack ? 0 : 255;
+        data[idx] = val;
+        data[idx + 1] = val;
+        data[idx + 2] = val;
+        data[idx + 3] = 255;
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+  } catch (e) {
+    // Ignore tainted canvas errors if an external cross-origin image was used
+  }
+}
+
+/**
+ * Converts a color template into a high-contrast pure black-and-white version
+ * optimized for direct thermal barcode/label printers (203 / 300 DPI) without gray dithering.
+ */
+export function toThermalMonochromeTemplate(template: TagTemplate): TagTemplate {
+  const hasCardBorder = Boolean(template.borderWidth && template.borderWidth > 0);
+  const keepWatermark = Boolean(
+    template.backgroundImage && (template.watermarkOpacity ?? 0.15) >= 0.35
+  );
+
+  return {
+    ...template,
+    backgroundColor: '#ffffff',
+    backgroundImage: keepWatermark ? template.backgroundImage : undefined,
+    borderWidth: hasCardBorder ? Math.max(0.6, template.borderWidth || 0.6) : template.borderWidth,
+    borderColor: hasCardBorder ? '#000000' : template.borderColor,
+    elements: template.elements.map((el) => {
+      if (el.type === 'barcode' || el.type === 'qrcode') {
+        return {
+          ...el,
+          barcodeColor: '#000000',
+          barcodeBgColor: '#ffffff',
+          textColor: '#000000',
+          borderColor: el.borderWidth ? '#000000' : undefined,
+          borderWidth: el.borderWidth ? Math.max(0.5, el.borderWidth) : el.borderWidth,
+        };
+      }
+
+      if (el.type === 'line') {
+        return {
+          ...el,
+          borderColor: '#000000',
+          fillColor: '#000000',
+          borderWidth: Math.max(0.5, el.borderWidth || 0.5),
+        };
+      }
+
+      const hasFill = Boolean(el.fillColor && el.fillColor !== 'transparent');
+      const lightFill = isLightHexColor(el.fillColor);
+
+      if (el.type === 'shape' || el.type === 'badge') {
+        if (hasFill && lightFill) {
+          return {
+            ...el,
+            fillColor: '#ffffff',
+            borderColor: '#000000',
+            borderWidth: Math.max(0.6, el.borderWidth || 0.6),
+            textColor: '#000000',
+          };
+        }
+        if (hasFill && !lightFill) {
+          return {
+            ...el,
+            fillColor: '#000000',
+            borderColor: el.borderWidth ? '#000000' : el.borderColor,
+            borderWidth: el.borderWidth ? Math.max(0.6, el.borderWidth) : el.borderWidth,
+            textColor: '#ffffff',
+          };
+        }
+        return {
+          ...el,
+          borderColor: el.borderWidth ? '#000000' : el.borderColor,
+          borderWidth: el.borderWidth ? Math.max(0.6, el.borderWidth) : el.borderWidth,
+          textColor: '#000000',
+        };
+      }
+
+      if (el.type === 'text' || el.type === 'price') {
+        // Check if text sits over a dark shape in the template
+        const elCenterX = el.left + el.width / 2;
+        const elCenterY = el.top + el.height / 2;
+        const overDarkShape = template.elements.some(
+          (other) =>
+            other.id !== el.id &&
+            !other.hidden &&
+            (other.type === 'shape' || other.type === 'badge') &&
+            (other.zIndex || 0) <= (el.zIndex || 0) &&
+            other.fillColor &&
+            other.fillColor !== 'transparent' &&
+            !isLightHexColor(other.fillColor) &&
+            elCenterX >= other.left &&
+            elCenterX <= other.left + other.width &&
+            elCenterY >= other.top &&
+            elCenterY <= other.top + other.height
+        );
+
+        const ownDarkFill = hasFill && !lightFill;
+
+        if (hasFill && lightFill) {
+          return {
+            ...el,
+            fillColor: '#ffffff',
+            borderColor: '#000000',
+            borderWidth: Math.max(0.5, el.borderWidth || 0.5),
+            textColor: overDarkShape ? '#ffffff' : '#000000',
+          };
+        }
+
+        return {
+          ...el,
+          fillColor: ownDarkFill ? '#000000' : el.fillColor,
+          borderColor: el.borderWidth ? '#000000' : el.borderColor,
+          borderWidth: el.borderWidth ? Math.max(0.5, el.borderWidth) : el.borderWidth,
+          textColor: ownDarkFill || overDarkShape ? '#ffffff' : '#000000',
+        };
+      }
+
+      return el;
+    }),
+  };
+}
+
+/**
+ * Returns a new canvas rotated clockwise by 90 / 180 / 270 degrees.
+ */
+export function rotateCanvas(source: HTMLCanvasElement, degrees: number): HTMLCanvasElement {
+  const deg = ((Math.round(degrees / 90) * 90) % 360 + 360) % 360;
+  if (deg === 0) return source;
+  const swap = deg === 90 || deg === 270;
+  const out = document.createElement('canvas');
+  out.width = swap ? source.height : source.width;
+  out.height = swap ? source.width : source.height;
+  const ctx = out.getContext('2d');
+  if (!ctx) return source;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.translate(out.width / 2, out.height / 2);
+  ctx.rotate((deg * Math.PI) / 180);
+  ctx.drawImage(source, -source.width / 2, -source.height / 2);
+  return out;
+}
+
+/**
+ * Proportionally rescales a template and all its elements to new physical dimensions (in mm).
+ */
+export function rescaleTemplateToSize(
+  template: TagTemplate,
+  targetWidthMm: number,
+  targetHeightMm: number
+): TagTemplate {
+  const safeW = Math.max(10, Number(targetWidthMm) || template.widthMm);
+  const safeH = Math.max(10, Number(targetHeightMm) || template.heightMm);
+  if (safeW === template.widthMm && safeH === template.heightMm) {
+    return template;
+  }
+
+  const scaleX = safeW / (template.widthMm || 1);
+  const scaleY = safeH / (template.heightMm || 1);
+  const uniformScale = Math.min(scaleX, scaleY);
+
+  return {
+    ...template,
+    widthMm: safeW,
+    heightMm: safeH,
+    orientation: safeW >= safeH ? 'landscape' : 'portrait',
+    borderWidth: template.borderWidth
+      ? Number(Math.max(0.3, template.borderWidth * uniformScale).toFixed(2))
+      : template.borderWidth,
+    borderRadius: template.borderRadius
+      ? Number((template.borderRadius * uniformScale).toFixed(1))
+      : template.borderRadius,
+    elements: template.elements.map((el) => {
+      if (el.id === 'el_template_bg') {
+        return { ...el, left: 0, top: 0, width: safeW, height: safeH };
+      }
+      return {
+        ...el,
+        left: Number((el.left * scaleX).toFixed(1)),
+        top: Number((el.top * scaleY).toFixed(1)),
+        width: Number(Math.max(2, el.width * scaleX).toFixed(1)),
+        height: Number(Math.max(2, el.height * scaleY).toFixed(1)),
+        fontSize: el.fontSize ? Math.max(5, Math.round(el.fontSize * uniformScale * 10) / 10) : el.fontSize,
+        borderWidth: el.borderWidth
+          ? Number(Math.max(0.3, el.borderWidth * uniformScale).toFixed(2))
+          : el.borderWidth,
+        borderRadius: el.borderRadius
+          ? Number((el.borderRadius * uniformScale).toFixed(1))
+          : el.borderRadius,
+      };
+    }),
+  };
 }

@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
-import { TagTemplate, ProductItem, FieldMapping, PageConfig, GridConfig, CalculatedGrid } from '../types';
-import { renderTagToCanvas } from './tagRenderer';
+import { TagTemplate, ProductItem, FieldMapping, PageConfig, GridConfig } from '../types';
+import { renderTagToCanvas, rotateCanvas, toThermalMonochromeTemplate } from './tagRenderer';
 import { calculateGrid } from './gridCalculator';
 import { PRINT_DPI } from './dimensions';
 
@@ -15,56 +15,81 @@ export async function exportToPdf(
   gridConfig: GridConfig,
   onProgress?: (progress: number, total: number) => void
 ): Promise<Blob> {
-  const isPortrait = pageConfig.orientation === 'portrait';
-  const pageWidthMm = isPortrait ? pageConfig.widthMm : pageConfig.heightMm;
-  const pageHeightMm = isPortrait ? pageConfig.heightMm : pageConfig.widthMm;
-
   const grid = calculateGrid(pageConfig, gridConfig);
+
+  const isSingleLabel =
+    pageConfig.pageSize.startsWith('Label_') || pageConfig.printerType === 'thermal_label';
+
+  // Rotation & calibration offsets only apply to dedicated single-label printers
+  const rotation = isSingleLabel ? pageConfig.printRotation || 0 : 0;
+  const swap = rotation === 90 || rotation === 270;
+  const offX = isSingleLabel ? pageConfig.printOffsetXMm || 0 : 0;
+  const offY = isSingleLabel ? pageConfig.printOffsetYMm || 0 : 0;
+
+  const pageWidthMm = swap ? grid.pageHeightMm : grid.pageWidthMm;
+  const pageHeightMm = swap ? grid.pageWidthMm : grid.pageHeightMm;
+  const pdfOrientation = pageWidthMm >= pageHeightMm ? 'landscape' : 'portrait';
+
+  const effectiveDpi = pageConfig.printDpi || PRINT_DPI;
+  const effectiveTemplate = pageConfig.thermalMonochrome
+    ? toThermalMonochromeTemplate(template)
+    : template;
+
+  const drawWidthMm = isSingleLabel ? grid.gridWidthMm : gridConfig.tagWidthMm;
+  const drawHeightMm = isSingleLabel ? grid.gridHeightMm : gridConfig.tagHeightMm;
+
   const totalItems = Math.max(1, items.length);
   const totalPages = Math.max(1, Math.ceil(totalItems / grid.tagsPerPage));
 
   const doc = new jsPDF({
-    orientation: isPortrait ? 'portrait' : 'landscape',
+    orientation: pdfOrientation,
     unit: 'mm',
     format: [pageWidthMm, pageHeightMm],
     compress: true,
   });
 
   let currentItemIndex = 0;
+  const renderedCache = new Map<string, string>();
 
   for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
     if (pageIdx > 0) {
-      doc.addPage([pageWidthMm, pageHeightMm], isPortrait ? 'portrait' : 'landscape');
+      doc.addPage([pageWidthMm, pageHeightMm], pdfOrientation);
     }
 
-    // Loop through grid rows and columns
     for (let r = 0; r < grid.rows; r++) {
       for (let c = 0; c < grid.columns; c++) {
         if (currentItemIndex >= totalItems) break;
 
         const item = items[currentItemIndex];
-        const posX = grid.offsetX + c * (gridConfig.tagWidthMm + gridConfig.gapXMm);
-        const posY = grid.offsetY + r * (gridConfig.tagHeightMm + gridConfig.gapYMm);
+        let posX = grid.offsetX + c * (drawWidthMm + gridConfig.gapXMm);
+        let posY = grid.offsetY + r * (drawHeightMm + gridConfig.gapYMm);
+        let imgW = drawWidthMm;
+        let imgH = drawHeightMm;
 
-        // Render tag canvas at 300 DPI
-        const tagCanvas = await renderTagToCanvas(template, item, mappings, PRINT_DPI);
-        const tagImgData = tagCanvas.toDataURL('image/png');
+        if (swap) {
+          posX = grid.offsetY;
+          posY = grid.offsetX;
+          imgW = drawHeightMm;
+          imgH = drawWidthMm;
+        }
+        posX += offX;
+        posY += offY;
 
-        // Add tag image into PDF page
-        doc.addImage(
-          tagImgData,
-          'PNG',
-          posX,
-          posY,
-          gridConfig.tagWidthMm,
-          gridConfig.tagHeightMm,
-          undefined,
-          'FAST'
-        );
+        const cacheKey = item?.id || JSON.stringify(item);
+        let tagImgData = renderedCache.get(cacheKey);
+        if (!tagImgData) {
+          const tagCanvas = await renderTagToCanvas(effectiveTemplate, item, mappings, effectiveDpi, {
+            thermalMonochrome: Boolean(pageConfig.thermalMonochrome),
+          });
+          const finalCanvas = rotation ? rotateCanvas(tagCanvas, rotation) : tagCanvas;
+          tagImgData = finalCanvas.toDataURL('image/png');
+          renderedCache.set(cacheKey, tagImgData);
+        }
 
-        // Draw crop marks if enabled
-        if (gridConfig.cropMarks) {
-          drawCropMarks(doc, posX, posY, gridConfig.tagWidthMm, gridConfig.tagHeightMm, gridConfig);
+        doc.addImage(tagImgData, 'PNG', posX, posY, imgW, imgH, undefined, 'FAST');
+
+        if (gridConfig.cropMarks && !isSingleLabel) {
+          drawCropMarks(doc, posX, posY, imgW, imgH, gridConfig);
         }
 
         currentItemIndex++;
@@ -91,24 +116,20 @@ function drawCropMarks(
   gridConfig: GridConfig
 ) {
   const markLen = gridConfig.cropMarkLengthMm || 3;
-  const gap = 1; // distance from tag edge
+  const gap = 1;
 
   doc.setDrawColor(gridConfig.cropMarkColor || '#94a3b8');
   doc.setLineWidth(0.15);
 
-  // Top-Left Corner
-  doc.line(x - gap - markLen, y, x - gap, y); // Horizontal left
-  doc.line(x, y - gap - markLen, x, y - gap); // Vertical top
+  doc.line(x - gap - markLen, y, x - gap, y);
+  doc.line(x, y - gap - markLen, x, y - gap);
 
-  // Top-Right Corner
-  doc.line(x + w + gap, y, x + w + gap + markLen, y); // Horizontal right
-  doc.line(x + w, y - gap - markLen, x + w, y - gap); // Vertical top
+  doc.line(x + w + gap, y, x + w + gap + markLen, y);
+  doc.line(x + w, y - gap - markLen, x + w, y - gap);
 
-  // Bottom-Left Corner
-  doc.line(x - gap - markLen, y + h, x - gap, y + h); // Horizontal left
-  doc.line(x, y + h + gap, x, y + h + gap + markLen); // Vertical bottom
+  doc.line(x - gap - markLen, y + h, x - gap, y + h);
+  doc.line(x, y + h + gap, x, y + h + gap + markLen);
 
-  // Bottom-Right Corner
-  doc.line(x + w + gap, y + h, x + w + gap + markLen, y + h); // Horizontal right
-  doc.line(x + w, y + h + gap, x + w, y + h + gap + markLen); // Vertical bottom
+  doc.line(x + w + gap, y + h, x + w + gap + markLen, y + h);
+  doc.line(x + w, y + h + gap, x + w, y + h + gap + markLen);
 }

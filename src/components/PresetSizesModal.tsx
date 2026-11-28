@@ -1,13 +1,13 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { X, Maximize2, Tag, Check } from 'lucide-react';
-import { TagTemplate, PresetSize } from '../types';
+import { TagTemplate } from '../types';
 import { PRESET_SIZES } from '../data/presetSizes';
 
 interface PresetSizesModalProps {
   isOpen: boolean;
   onClose: () => void;
   template: TagTemplate;
-  onSelectSize: (widthMm: number, heightMm: number) => void;
+  onSelectSize: (widthMm: number, heightMm: number, rescaleElements?: boolean) => void;
 }
 
 export const PresetSizesModal: React.FC<PresetSizesModalProps> = ({
@@ -16,6 +16,8 @@ export const PresetSizesModal: React.FC<PresetSizesModalProps> = ({
   template,
   onSelectSize,
 }) => {
+  const [rescaleElements, setRescaleElements] = useState<boolean>(true);
+
   if (!isOpen) return null;
 
   return (
@@ -40,6 +42,19 @@ export const PresetSizesModal: React.FC<PresetSizesModalProps> = ({
           </button>
         </div>
 
+        {/* Proportional Rescale Option */}
+        <div className="px-6 py-2.5 bg-brand-50/50 dark:bg-brand-950/30 border-b border-slate-200 dark:border-slate-800">
+          <label className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={rescaleElements}
+              onChange={(e) => setRescaleElements(e.target.checked)}
+              className="rounded border-slate-300 dark:border-slate-700 text-brand-600 focus:ring-0"
+            />
+            <span>تحجيم وملاءمة العناصر والنصوص تلقائياً لتناسب المقاس الجديد</span>
+          </label>
+        </div>
+
         {/* Sizes List */}
         <div className="flex-1 overflow-y-auto p-6 space-y-2.5">
           {PRESET_SIZES.map((size, idx) => {
@@ -49,7 +64,7 @@ export const PresetSizesModal: React.FC<PresetSizesModalProps> = ({
               <div
                 key={idx}
                 onClick={() => {
-                  onSelectSize(size.widthMm, size.heightMm);
+                  onSelectSize(size.widthMm, size.heightMm, rescaleElements);
                   onClose();
                 }}
                 className={`flex items-center justify-between p-3.5 rounded-xl border transition-all cursor-pointer ${
