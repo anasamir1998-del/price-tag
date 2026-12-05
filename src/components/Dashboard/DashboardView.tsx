@@ -1,6 +1,8 @@
 import React, { useState, useMemo } from 'react';
-import { ProductItem, TagTemplate, CategoryType } from '../../types';
+import { ProductItem, TagTemplate, CategoryType, FieldMapping } from '../../types';
 import { CATEGORIES_LIST, getCategoryById } from '../../data/categories';
+import { SaudiRiyalIcon } from '../SaudiRiyalIcon';
+import { auditProductsCatalog } from '../../utils/productAudit';
 import {
   Layers,
   Printer,
@@ -22,14 +24,23 @@ import {
   RefreshCw,
   ShoppingBag,
   Upload,
+  ShoppingCart,
+  AlertTriangle,
+  ScanBarcode,
 } from 'lucide-react';
 
 interface DashboardViewProps {
   products: ProductItem[];
   template: TagTemplate;
+  mappings?: FieldMapping[];
   onUpdateProducts: (products: ProductItem[]) => void;
   onOpenDesigner: () => void;
   onOpenPrintPreview: (filterCategory?: string) => void;
+  onOpenPrintUpdated?: () => void;
+  onOpenPrintQueue?: () => void;
+  onOpenScanPrint?: () => void;
+  printQueue?: Record<string, number>;
+  onAddToPrintQueue?: (productId: string, qty?: number) => void;
   onOpenBulkImport: () => void;
   onOpenProductManager: () => void;
   onOpenTemplates: () => void;
@@ -53,9 +64,15 @@ function normalizeText(text: any): string {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   products,
   template,
+  mappings,
   onUpdateProducts,
   onOpenDesigner,
   onOpenPrintPreview,
+  onOpenPrintUpdated,
+  onOpenPrintQueue,
+  onOpenScanPrint,
+  printQueue = {},
+  onAddToPrintQueue,
   onOpenBulkImport,
   onOpenProductManager,
   onOpenTemplates,
@@ -103,14 +120,35 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return map;
   }, [products]);
 
+  // Count products with tracked price updates, audit issues & print queue size
+  const updatedCount = useMemo(
+    () => products.filter((p) => Boolean(p.priceUpdatedAt)).length,
+    [products]
+  );
+  const queueCount = useMemo(() => Object.keys(printQueue).length, [printQueue]);
+  const catalogAudit = useMemo(
+    () => auditProductsCatalog(products, mappings),
+    [products, mappings]
+  );
+
   // Filtered Products (fast path when no filter + fast field lookup)
   const filteredProducts = useMemo(() => {
     const q = normalizeText(searchQuery);
-    const catQ = selectedCategory === 'all' ? '' : normalizeText(selectedCategory);
+    const isSpecialFilter = selectedCategory === '__updated__' || selectedCategory === '__issues__';
+    const catQ =
+      selectedCategory === 'all' || isSpecialFilter
+        ? ''
+        : normalizeText(selectedCategory);
 
-    if (!q && !catQ) return products;
+    if (!q && !catQ && !isSpecialFilter) return products;
 
     return products.filter((p) => {
+      if (selectedCategory === '__updated__' && !p.priceUpdatedAt) {
+        return false;
+      }
+      if (selectedCategory === '__issues__' && !catalogAudit.allIssueIds.has(p.id)) {
+        return false;
+      }
       if (catQ) {
         const matchesCat =
           (p.category_id && p.category_id === selectedCategory) ||
@@ -130,7 +168,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         return normalizeText(val).includes(q);
       });
     });
-  }, [products, searchQuery, selectedCategory]);
+  }, [products, searchQuery, selectedCategory, catalogAudit]);
 
   const totalPages = Math.max(1, Math.ceil(filteredProducts.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
@@ -219,6 +257,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <Printer className="w-4 h-4" />
             <span>طباعة وتوزيع ({totalStickersToPrint} ملصق)</span>
           </button>
+
+          {updatedCount > 0 && onOpenPrintUpdated && (
+            <button
+              onClick={onOpenPrintUpdated}
+              className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 font-bold text-xs border border-rose-200 dark:border-rose-800/60 transition-all shadow-sm"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>طباعة المحدّث فقط ({updatedCount})</span>
+            </button>
+          )}
+
+          {queueCount > 0 && onOpenPrintQueue && (
+            <button
+              onClick={onOpenPrintQueue}
+              className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shadow-md shadow-amber-500/25 transition-all"
+            >
+              <ShoppingCart className="w-3.5 h-3.5" />
+              <span>طباعة السلة ({queueCount})</span>
+            </button>
+          )}
+
+          {onOpenScanPrint && (
+            <button
+              onClick={onOpenScanPrint}
+              className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-teal-50 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900/60 text-teal-700 dark:text-teal-300 font-bold text-xs border border-teal-200 dark:border-teal-800/60 transition-all shadow-sm"
+            >
+              <ScanBarcode className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+              <span>مسح USB وطباعة فورية</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -340,6 +408,42 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {totalProducts}
             </span>
           </button>
+
+          <button
+            onClick={() =>
+              setSelectedCategory(selectedCategory === '__updated__' ? 'all' : '__updated__')
+            }
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border transition-all ${
+              selectedCategory === '__updated__'
+                ? 'bg-rose-600 text-white border-rose-500 shadow-sm shadow-rose-600/30'
+                : 'bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/60 hover:bg-rose-100 dark:hover:bg-rose-900/40'
+            }`}
+          >
+            <span>🔄 تغييرات الأسعار</span>
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-black/15 font-mono">
+              {updatedCount}
+            </span>
+          </button>
+
+          {catalogAudit.totalWithIssues > 0 && (
+            <button
+              onClick={() =>
+                setSelectedCategory(selectedCategory === '__issues__' ? 'all' : '__issues__')
+              }
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border transition-all ${
+                selectedCategory === '__issues__'
+                  ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-sm'
+                  : 'bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60 hover:bg-amber-100 dark:hover:bg-amber-900/40'
+              }`}
+              title="أصناف بسعر صفر أو خصم معكوس أو بدون باركود"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>أخطاء أسعار وباركود</span>
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-black/15 font-mono">
+                {catalogAudit.totalWithIssues}
+              </span>
+            </button>
+          )}
 
           {CATEGORIES_LIST.map((cat) => {
             const stat = categoryStats.get(cat.nameAr) || { count: 0, stickers: 0 };
@@ -501,12 +605,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         >
                           <div className="font-bold text-emerald-600 dark:text-emerald-400 font-mono text-sm flex items-center gap-1">
                             <span>{p.price || p['السعر'] || '0.00'}</span>
-                            <span className="text-[10px] font-sans text-slate-400">ر.س</span>
+                            <SaudiRiyalIcon className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 inline-block" />
                             <Edit className="w-3 h-3 text-emerald-500 opacity-0 group-hover/price:opacity-100 transition-opacity" />
                           </div>
                           {p.old_price && (
-                            <div className="text-[10px] text-slate-400 line-through font-mono">
-                              {p.old_price} ر.س
+                            <div className="text-[10px] text-slate-400 line-through font-mono inline-flex items-center gap-1">
+                              <span>{p.old_price}</span>
+                              <SaudiRiyalIcon />
                             </div>
                           )}
                         </button>
@@ -566,6 +671,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       {/* Actions */}
                       <td className="p-3.5">
                         <div className="flex items-center gap-1">
+                          {onAddToPrintQueue && (
+                            <button
+                              type="button"
+                              onClick={() => onAddToPrintQueue(p.id, currentQty || 1)}
+                              className={`p-1.5 rounded-lg transition-colors ${
+                                printQueue[p.id]
+                                  ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                                  : 'text-slate-500 dark:text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                              }`}
+                              title={printQueue[p.id] ? `في سلة الطباعة (${printQueue[p.id]})` : 'إضافة لسلة الطباعة'}
+                            >
+                              <ShoppingCart className="w-4 h-4" />
+                            </button>
+                          )}
                           {onOpenQuickPriceEditor && (
                             <button
                               onClick={() => onOpenQuickPriceEditor(originalIndex >= 0 ? originalIndex : idx)}

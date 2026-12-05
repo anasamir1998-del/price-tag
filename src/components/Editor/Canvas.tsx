@@ -3,19 +3,26 @@ import {
   ZoomIn,
   ZoomOut,
   RotateCcw,
-  Maximize,
-  Move,
   Lock,
-  Eye,
-  Trash2,
   ChevronLeft,
   ChevronRight,
   Sparkles,
+  PanelRight,
+  PanelLeft,
+  ShoppingCart,
+  Camera,
+  Check,
 } from 'lucide-react';
 import { TagTemplate, TagElement, ProductItem, FieldMapping } from '../../types';
 import { mmToPx, pxToMm, SCREEN_DPI } from '../../utils/dimensions';
-import { isOldPriceElement, resolveElementText, shouldRenderTagElement } from '../../utils/tagRenderer';
+import {
+  copyTagAsPngToClipboard,
+  isOldPriceElement,
+  resolveElementText,
+  shouldRenderTagElement,
+} from '../../utils/tagRenderer';
 import { generateBarcodeDataUrl } from '../../utils/barcodeGenerator';
+import { renderTextWithSaudiRiyal } from '../SaudiRiyalIcon';
 
 interface CanvasProps {
   template: TagTemplate;
@@ -26,6 +33,40 @@ interface CanvasProps {
   currentProductIndex: number;
   onSelectProductIndex: (index: number) => void;
   mappings: FieldMapping[];
+  showElementsPanel?: boolean;
+  onToggleElementsPanel?: () => void;
+  showPropertiesPanel?: boolean;
+  onTogglePropertiesPanel?: () => void;
+  printQueue?: Record<string, number>;
+  onAddToPrintQueue?: (productId: string, qty?: number) => void;
+}
+
+let sharedMeasureCtx: CanvasRenderingContext2D | null = null;
+function computeDomFontSizePx(el: TagElement, text: string): number {
+  const basePx = (el.fontSize || 12) * 0.85;
+  const shouldAutoShrink =
+    el.autoFit === true ||
+    (el.autoFit !== false && el.type === 'text' && el.isDynamic && el.fieldName === 'product_name');
+  if (!shouldAutoShrink || !text) return basePx;
+
+  const boxWidthPx = Math.max(8, mmToPx(el.width, SCREEN_DPI) - 4);
+  const boxHeightPx = Math.max(8, mmToPx(el.height, SCREEN_DPI) * 0.88);
+  let candidate = el.autoFit === true ? Math.min(boxHeightPx, basePx * 1.35) : basePx;
+  candidate = Math.min(candidate, boxHeightPx);
+
+  if (typeof document !== 'undefined') {
+    if (!sharedMeasureCtx) {
+      sharedMeasureCtx = document.createElement('canvas').getContext('2d');
+    }
+    if (sharedMeasureCtx) {
+      sharedMeasureCtx.font = `${el.fontStyle || 'normal'} ${el.fontWeight || 'normal'} ${candidate}px ${el.fontFamily || 'Tajawal, sans-serif'}`;
+      const w = sharedMeasureCtx.measureText(text).width;
+      if (w > boxWidthPx && w > 0) {
+        candidate = Math.max(5.5, candidate * (boxWidthPx / w));
+      }
+    }
+  }
+  return candidate;
 }
 
 export const Canvas: React.FC<CanvasProps> = ({
@@ -37,6 +78,12 @@ export const Canvas: React.FC<CanvasProps> = ({
   currentProductIndex,
   onSelectProductIndex,
   mappings,
+  showElementsPanel = true,
+  onToggleElementsPanel,
+  showPropertiesPanel = true,
+  onTogglePropertiesPanel,
+  printQueue = {},
+  onAddToPrintQueue,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const userZoomOverrideRef = useRef<boolean>(false);
@@ -51,8 +98,8 @@ export const Canvas: React.FC<CanvasProps> = ({
       (typeof window !== 'undefined' ? window.innerHeight - 120 : 700);
 
     const isMobile = containerWidth < 640;
-    const paddingX = isMobile ? 24 : 80;
-    const paddingY = isMobile ? 96 : 120;
+    const paddingX = isMobile ? 24 : 56;
+    const paddingY = isMobile ? 36 : 56;
 
     const availWidth = Math.max(120, containerWidth - paddingX);
     const availHeight = Math.max(120, containerHeight - paddingY);
@@ -89,6 +136,20 @@ export const Canvas: React.FC<CanvasProps> = ({
   }, [template.widthMm, template.heightMm, getOptimalZoom]);
 
   const [barcodeImages, setBarcodeImages] = useState<Record<string, string>>({});
+  const [copyPngState, setCopyPngState] = useState<'idle' | 'copying' | 'copied' | 'downloaded'>('idle');
+
+  const handleCopyCardPng = async () => {
+    if (copyPngState === 'copying') return;
+    setCopyPngState('copying');
+    try {
+      const outcome = await copyTagAsPngToClipboard(template, currentItem, mappings);
+      setCopyPngState(outcome);
+    } catch {
+      setCopyPngState('idle');
+    } finally {
+      window.setTimeout(() => setCopyPngState('idle'), 2200);
+    }
+  };
 
   // Dragging & Resizing State
   const [isDragging, setIsDragging] = useState(false);
@@ -263,7 +324,7 @@ export const Canvas: React.FC<CanvasProps> = ({
 
   // Shared Drag / Resize Pointer Move Logic
   const processPointerMove = useCallback(
-    (clientX: number, clientY: number) => {
+    (clientX: number, clientY: number, disableSnap = false) => {
       if (!isDragging || !selectedElement || template.isLocked) return;
 
       const deltaXPx = (clientX - dragStartPos.x) / zoom;
@@ -309,26 +370,50 @@ export const Canvas: React.FC<CanvasProps> = ({
           false
         );
       } else {
-        // Moving logic with smart snap
+        // Moving logic with magnetic smart snap to card center, margins & sibling elements
         let targetLeft = elementStartPos.left + deltaXMm;
         let targetTop = elementStartPos.top + deltaYMm;
 
-        // Snap to center horizontally
-        const centerX = template.widthMm / 2;
-        const elCenterX = targetLeft + selectedElement.width / 2;
         const guides: { x?: number; y?: number } = {};
 
-        if (Math.abs(elCenterX - centerX) < 1.5) {
-          targetLeft = centerX - selectedElement.width / 2;
-          guides.x = centerX;
-        }
+        if (!disableSnap) {
+          const SNAP_THRESHOLD = 0.9;
+          const xTargets: number[] = [template.widthMm / 2, 2, template.widthMm - 2];
+          const yTargets: number[] = [template.heightMm / 2, 2, template.heightMm - 2];
 
-        // Snap to center vertically
-        const centerY = template.heightMm / 2;
-        const elCenterY = targetTop + selectedElement.height / 2;
-        if (Math.abs(elCenterY - centerY) < 1.5) {
-          targetTop = centerY - selectedElement.height / 2;
-          guides.y = centerY;
+          for (const other of template.elements) {
+            if (other.id === selectedElement.id || other.hidden) continue;
+            xTargets.push(other.left, other.left + other.width / 2, other.left + other.width);
+            yTargets.push(other.top, other.top + other.height / 2, other.top + other.height);
+          }
+
+          let bestDx = SNAP_THRESHOLD + 0.01;
+          const elAnchorOffsetsX = [0, selectedElement.width / 2, selectedElement.width];
+          for (const anchorOff of elAnchorOffsetsX) {
+            const cur = targetLeft + anchorOff;
+            for (const target of xTargets) {
+              const dist = Math.abs(cur - target);
+              if (dist < bestDx) {
+                bestDx = dist;
+                targetLeft = target - anchorOff;
+                guides.x = target;
+              }
+            }
+          }
+
+          let bestDy = SNAP_THRESHOLD + 0.01;
+          const elAnchorOffsetsY = [0, selectedElement.height / 2, selectedElement.height];
+          for (const anchorOff of elAnchorOffsetsY) {
+            const cur = targetTop + anchorOff;
+            for (const target of yTargets) {
+              const dist = Math.abs(cur - target);
+              if (dist < bestDy) {
+                bestDy = dist;
+                targetTop = target - anchorOff;
+                guides.y = target;
+              }
+            }
+          }
         }
 
         setActiveGuides(guides);
@@ -352,7 +437,7 @@ export const Canvas: React.FC<CanvasProps> = ({
 
   const handleMouseMove = useCallback(
     (e: React.MouseEvent) => {
-      processPointerMove(e.clientX, e.clientY);
+      processPointerMove(e.clientX, e.clientY, e.altKey);
     },
     [processPointerMove]
   );
@@ -392,94 +477,146 @@ export const Canvas: React.FC<CanvasProps> = ({
   };
 
   return (
-    <main
-      ref={containerRef}
-      onMouseMove={handleMouseMove}
-      onMouseUp={handlePointerUp}
-      onMouseDown={() => {
-        if (Date.now() - lastTouchTimeRef.current < 500) return;
-        onSelectElement(null);
-      }}
-      onTouchStart={(e) => {
-        if (e.touches.length === 1) {
-          onSelectElement(null);
-        }
-      }}
-      onTouchMove={handleTouchMove}
-      onTouchEnd={handlePointerUp}
-      onTouchCancel={handlePointerUp}
-      className="flex-1 min-w-0 min-h-0 bg-slate-100 dark:bg-slate-950 bg-canvas-grid-light dark:bg-canvas-grid relative overflow-auto flex flex-col p-3 pt-16 sm:p-8 sm:pt-20 select-none transition-colors"
-    >
-      {/* Top Floating Controls Bar: Zoom & Sample Data Switcher & Lock Toggle */}
-      <div className="absolute top-2 sm:top-4 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-1rem)] sm:w-auto max-w-full flex flex-wrap items-center justify-center gap-1.5 sm:gap-3 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-2.5 py-1.5 sm:px-4 sm:py-2 rounded-xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xl text-slate-800 dark:text-slate-100">
-        {/* Lock/Unlock Template Structure Button */}
-        <button
-          onClick={toggleTemplateLock}
-          className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold border transition-all ${
-            template.isLocked
-              ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700/80 text-amber-700 dark:text-amber-300 shadow-sm'
-              : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-          }`}
-          title={template.isLocked ? 'القالب مقفل (تعديل الأسعار فقط) - انقر لفك القفل' : 'انقر لقفل تصميم القالب وتعديل الأسعار فقط'}
-        >
-          {template.isLocked ? (
-            <>
-              <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-              <span>تعديل الأسعار فقط 🔒</span>
-            </>
-          ) : (
-            <>
-              <Sparkles className="w-3.5 h-3.5 text-brand-500" />
-              <span>قفل التصميم</span>
-            </>
+    <main className="flex-1 min-w-0 min-h-0 flex flex-col bg-slate-100 dark:bg-slate-950 select-none transition-colors overflow-hidden">
+      {/* Slim Non-Overlapping Workspace Toolbar */}
+      <div className="flex-shrink-0 h-11 px-2 sm:px-3 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md flex items-center justify-between gap-2 z-20 text-slate-800 dark:text-slate-100">
+        {/* Right side: Elements Panel Toggle & Lock Toggle */}
+        <div className="flex items-center gap-1.5">
+          {onToggleElementsPanel && (
+            <button
+              type="button"
+              onClick={onToggleElementsPanel}
+              className={`hidden lg:inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                showElementsPanel
+                  ? 'bg-brand-50 dark:bg-brand-950/60 border-brand-200 dark:border-brand-800/60 text-brand-700 dark:text-brand-300'
+                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+              title={showElementsPanel ? 'إخفاء قائمة العناصر لتوسيع مساحة العمل' : 'إظهار قائمة العناصر'}
+            >
+              <PanelRight className="w-3.5 h-3.5" />
+              <span>العناصر</span>
+            </button>
           )}
-        </button>
 
-        <div className="hidden sm:block h-5 w-px bg-slate-200 dark:border-slate-800" />
+          <button
+            onClick={toggleTemplateLock}
+            className={`flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+              template.isLocked
+                ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700/80 text-amber-700 dark:text-amber-300'
+                : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+            title={
+              template.isLocked
+                ? 'القالب مقفل (تعديل الأسعار فقط) - انقر لفك القفل'
+                : 'انقر لقفل تصميم القالب وتعديل الأسعار فقط'
+            }
+          >
+            {template.isLocked ? (
+              <>
+                <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span className="hidden sm:inline">مقفل للأسعار 🔒</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-3.5 h-3.5 text-brand-500" />
+                <span className="hidden sm:inline">قفل التصميم</span>
+              </>
+            )}
+          </button>
+        </div>
 
-        {/* Sample Item Navigation */}
-        <div className="flex items-center gap-1 sm:gap-1.5 sm:border-l sm:border-slate-200 sm:dark:border-slate-800 sm:pl-3">
-          <span className="hidden sm:inline-flex text-xs text-slate-500 dark:text-slate-400 font-medium items-center gap-1">
-            <Sparkles className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />
-            عينة المعاينة:
-          </span>
+        {/* Center: Compact Sample Item Switcher */}
+        <div className="flex items-center gap-1">
           <button
             onClick={() => onSelectProductIndex(Math.max(0, currentProductIndex - 1))}
             disabled={currentProductIndex === 0}
             className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 transition-colors"
+            title="الصنف السابق"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
-          <span className="text-[11px] sm:text-xs font-bold text-brand-600 dark:text-brand-300 min-w-[40px] sm:min-w-[50px] text-center font-mono">
+          <span className="text-[11px] sm:text-xs font-bold text-brand-600 dark:text-brand-300 min-w-[44px] sm:min-w-[56px] text-center font-mono">
             {currentProductIndex + 1} / {sampleProducts.length}
           </span>
           <button
             onClick={() => onSelectProductIndex(Math.min(sampleProducts.length - 1, currentProductIndex + 1))}
             disabled={currentProductIndex >= sampleProducts.length - 1}
             className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 transition-colors"
+            title="الصنف التالي"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
           {currentItem && (
-            <span className="text-[10px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 px-1.5 py-0.5 rounded-md font-mono font-bold">
+            <span className="hidden sm:inline-block text-[10px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 px-1.5 py-0.5 rounded-md font-mono font-bold">
               {currentItem.print_quantity || currentItem.quantity || 1} ملصق
             </span>
           )}
+          {currentItem && onAddToPrintQueue && (
+            <button
+              type="button"
+              onClick={() =>
+                onAddToPrintQueue(
+                  currentItem.id,
+                  Number(currentItem.print_quantity || currentItem.quantity) || 1
+                )
+              }
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                printQueue[currentItem.id]
+                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-800 dark:text-amber-300'
+                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-amber-400 hover:text-amber-700'
+              }`}
+              title={
+                printQueue[currentItem.id]
+                  ? `في سلة الطباعة (${printQueue[currentItem.id]} ملصق)`
+                  : 'إضافة هذا الصنف لسلة الطباعة'
+              }
+            >
+              <ShoppingCart className="w-3 h-3" />
+              <span className="hidden md:inline">
+                {printQueue[currentItem.id] ? 'في السلة ✓' : '+ للسلة'}
+              </span>
+            </button>
+          )}
+          <button
+            onClick={handleCopyCardPng}
+            disabled={copyPngState === 'copying'}
+            className={`px-2 py-1 text-[10px] font-bold rounded flex items-center gap-1 transition-all border shrink-0 ${
+              copyPngState === 'copied' || copyPngState === 'downloaded'
+                ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border-emerald-500/40'
+                : 'bg-white dark:bg-slate-800/80 hover:bg-indigo-500/10 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-300 border-slate-200 dark:border-slate-700'
+            }`}
+            title="نسخ البطاقة كصورة (PNG 300 DPI) جاهزة للواتساب"
+          >
+            {copyPngState === 'copied' || copyPngState === 'downloaded' ? (
+              <Check className="w-3 h-3" />
+            ) : (
+              <Camera className="w-3 h-3" />
+            )}
+            <span className="hidden md:inline">
+              {copyPngState === 'copying'
+                ? 'جاري النسخ...'
+                : copyPngState === 'copied'
+                  ? 'تم النسخ ✓'
+                  : copyPngState === 'downloaded'
+                    ? 'تم التنزيل ✓'
+                    : 'نسخ صورة'}
+            </span>
+          </button>
         </div>
 
-        {/* Zoom Controls */}
-        <div className="flex items-center gap-0.5 sm:gap-1">
+        {/* Left side: Zoom Controls + Properties Panel Toggle */}
+        <div className="flex items-center gap-1">
           <button
             onClick={() => {
               userZoomOverrideRef.current = true;
               setZoom(Math.max(0.15, Number((zoom - 0.15).toFixed(2))));
             }}
-            className="p-1 sm:p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             title="تصغير"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
-          <span className="text-[11px] sm:text-xs font-mono font-bold text-slate-700 dark:text-slate-300 w-10 sm:w-12 text-center">
+          <span className="text-[11px] font-mono font-bold text-slate-700 dark:text-slate-300 w-9 sm:w-10 text-center">
             {Math.round(zoom * 100)}%
           </span>
           <button
@@ -487,7 +624,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               userZoomOverrideRef.current = true;
               setZoom(Math.min(4, Number((zoom + 0.15).toFixed(2))));
             }}
-            className="p-1 sm:p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             title="تكبير"
           >
             <ZoomIn className="w-4 h-4" />
@@ -497,13 +634,49 @@ export const Canvas: React.FC<CanvasProps> = ({
               userZoomOverrideRef.current = false;
               setZoom(getOptimalZoom(template.widthMm, template.heightMm));
             }}
-            className="p-1 sm:p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-xs font-medium"
+            className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             title="إعادة ضبط الحجم"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
+
+          {onTogglePropertiesPanel && (
+            <button
+              type="button"
+              onClick={onTogglePropertiesPanel}
+              className={`hidden lg:inline-flex items-center gap-1 px-2 py-1 mr-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                showPropertiesPanel
+                  ? 'bg-brand-50 dark:bg-brand-950/60 border-brand-200 dark:border-brand-800/60 text-brand-700 dark:text-brand-300'
+                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+              title={showPropertiesPanel ? 'إخفاء لوحة الخصائص لتوسيع مساحة العمل' : 'إظهار لوحة الخصائص'}
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+              <span>الخصائص</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Canvas Viewport (Clean & Spacious, Zero Overlapping Toolbars) */}
+      <div
+        ref={containerRef}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handlePointerUp}
+        onMouseDown={() => {
+          if (Date.now() - lastTouchTimeRef.current < 500) return;
+          onSelectElement(null);
+        }}
+        onTouchStart={(e) => {
+          if (e.touches.length === 1) {
+            onSelectElement(null);
+          }
+        }}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handlePointerUp}
+        onTouchCancel={handlePointerUp}
+        className="flex-1 min-w-0 min-h-0 bg-canvas-grid-light dark:bg-canvas-grid relative overflow-auto flex p-4 sm:p-6"
+      >
 
       {/* Canvas Workspace Board (Scaled Layout Wrapper) */}
       <div
@@ -627,7 +800,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                         border: el.borderWidth ? `${mmToPx(el.borderWidth, SCREEN_DPI)}px solid ${el.borderColor || '#000'}` : undefined,
                         borderRadius: el.borderRadius ? `${mmToPx(el.borderRadius, SCREEN_DPI)}px` : undefined,
                         fontFamily: el.fontFamily || 'Tajawal, sans-serif',
-                        fontSize: `${(el.fontSize || 12) * 0.85}px`,
+                        fontSize: `${computeDomFontSizePx(el, resolveElementText(el, currentItem, mappings))}px`,
                         fontWeight: el.fontWeight || 'normal',
                         color: el.textColor || '#0f172a',
                         textDecoration: el.textDecoration || 'none',
@@ -639,7 +812,9 @@ export const Canvas: React.FC<CanvasProps> = ({
                         padding: '0 2px',
                       }}
                     >
-                      {resolveElementText(el, currentItem, mappings)}
+                      <span className="truncate">
+                        {renderTextWithSaudiRiyal(resolveElementText(el, currentItem, mappings))}
+                      </span>
                     </div>
                   ) : el.type === 'badge' ? (
                     <div
@@ -778,6 +953,7 @@ export const Canvas: React.FC<CanvasProps> = ({
             })}
         </div>
         </div>
+      </div>
       </div>
     </main>
   );

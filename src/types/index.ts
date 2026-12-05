@@ -45,6 +45,7 @@ export interface TagElement {
   textDecoration?: 'none' | 'line-through' | 'underline';
   letterSpacing?: number;
   smallDecimals?: boolean; // When true, decimals (halalas) are rendered noticeably smaller
+  autoFit?: boolean; // Automatically scale font size to fit element bounds cleanly
 
   // Colors & Borders
   fillColor?: string;
@@ -158,9 +159,11 @@ export interface PageConfig {
   margins: PageMargin;
   printerType?: PrinterType;
   printerName?: string;
+  labelLanguage?: 'auto' | 'zpl' | 'tspl';
   thermalMonochrome?: boolean;
   thermalDarkness?: number;
   printDpi?: 203 | 300;
+  thermalDpiExplicit?: boolean;
   printRotation?: 0 | 90 | 180 | 270;
   printOffsetXMm?: number;
   printOffsetYMm?: number;
@@ -189,12 +192,23 @@ export interface CalculatedGrid {
   pageHeightMm: number;
 }
 
+export interface StoreProfile {
+  storeName: string;
+  logoDataUrl?: string;
+  taxNote: string;
+  promoText?: string;
+  autoApplyOnTemplateUpload?: boolean;
+}
+
 export interface ProductItem {
   id: string;
   category?: string;
   category_id?: CategoryType;
   quantity?: number;
   print_quantity?: number;
+  priceUpdatedAt?: string;
+  previousPrice?: string;
+  isNewImport?: boolean;
   [key: string]: any;
 }
 

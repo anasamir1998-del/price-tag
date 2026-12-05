@@ -12,10 +12,22 @@ import {
   Sparkles,
   Save,
   Search,
+  ShoppingCart,
+  Download,
+  Percent,
+  Wand2,
 } from 'lucide-react';
 import { FieldMapping, ProductItem } from '../types';
 import { DEFAULT_SAMPLE_PRODUCTS } from '../data/sampleProducts';
 import { buildUpdatedProductPrices } from '../utils/tagRenderer';
+import { SaudiRiyalIcon } from './SaudiRiyalIcon';
+import {
+  auditProductsCatalog,
+  generateMissingBarcodes,
+  applyBulkDiscountToProducts,
+  cleanupCatalogProducts,
+} from '../utils/productAudit';
+import { exportProductsToExcel } from '../utils/excelParser';
 
 interface ProductManagerModalProps {
   isOpen: boolean;
@@ -24,6 +36,9 @@ interface ProductManagerModalProps {
   mappings?: FieldMapping[];
   onUpdateProducts: (newProducts: ProductItem[]) => void;
   onOpenBulkImport: () => void;
+  printQueue?: Record<string, number>;
+  onAddToPrintQueue?: (productId: string, qty?: number) => void;
+  onOpenPrintQueue?: () => void;
 }
 
 export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
@@ -33,12 +48,28 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
   mappings,
   onUpdateProducts,
   onOpenBulkImport,
+  printQueue = {},
+  onAddToPrintQueue,
+  onOpenPrintQueue,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [quickFilter, setQuickFilter] = useState<'all' | 'updated' | 'queue' | 'issues'>('all');
   const [editingProduct, setEditingProduct] = useState<ProductItem | null>(null);
   const [isAddingNew, setIsAddingNew] = useState(false);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const PAGE_SIZE = 50;
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [showDiscountPanel, setShowDiscountPanel] = useState<boolean>(false);
+  const [discountMode, setDiscountMode] = useState<'percent' | 'fixed'>('percent');
+  const [discountValue, setDiscountValue] = useState<string>('15');
+  const [discountRounding, setDiscountRounding] = useState<'none' | '0.95' | '0.50' | 'integer'>('0.95');
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [inlineEdit, setInlineEdit] = useState<{
+    id: string;
+    field: 'price' | 'qty';
+    value: string;
+  } | null>(null);
 
   // New/Edit Form State
   const [formData, setFormData] = useState<Partial<ProductItem>>({
@@ -92,8 +123,13 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
     }
 
     if (isAddingNew) {
+      const existingIds = new Set(products.map((p) => p.id));
+      let newId = `prod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      while (existingIds.has(newId)) {
+        newId = `prod_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      }
       const newProd: ProductItem = {
-        id: `prod_${Date.now()}`,
+        id: newId,
         product_name: formData.product_name.trim(),
         price: formData.price || '0.00',
         old_price: formData.old_price || '',
@@ -147,11 +183,106 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
   const handleResetDemo = () => {
     if (confirm('هل تريد استعادة قائمة الأصناف التجريبية (8 منتجات)؟')) {
       onUpdateProducts(DEFAULT_SAMPLE_PRODUCTS);
+      setSelectedIds(new Set());
     }
   };
 
+  const handleGenerateMissingBarcodes = () => {
+    const { updatedProducts, fixedCount } = generateMissingBarcodes(products, mappings);
+    if (fixedCount === 0) {
+      setActionNotice('جميع الأصناف تحتوي بالفعل على باركود.');
+      return;
+    }
+    onUpdateProducts(updatedProducts);
+    setActionNotice(`تم توليد باركود EAN-13 فريد لـ ${fixedCount} صنف بنجاح.`);
+  };
+
+  const handleDeleteSelected = () => {
+    if (selectedIds.size === 0) return;
+    if (confirm(`هل أنت متأكد من حذف ${selectedIds.size} صنف محدد؟`)) {
+      onUpdateProducts(products.filter((p) => !selectedIds.has(p.id)));
+      setActionNotice(`تم حذف ${selectedIds.size} صنف.`);
+      setSelectedIds(new Set());
+    }
+  };
+
+  const handleAddSelectedToQueue = () => {
+    if (!onAddToPrintQueue || selectedIds.size === 0) return;
+    let added = 0;
+    for (const p of products) {
+      if (selectedIds.has(p.id)) {
+        const q = Math.max(1, Number(p.print_quantity || p.quantity) || 1);
+        onAddToPrintQueue(p.id, q);
+        added++;
+      }
+    }
+    setActionNotice(`تمت إضافة ${added} صنف إلى سلة الطباعة.`);
+    setSelectedIds(new Set());
+  };
+
+  const toggleSelectRow = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleCleanupCatalog = () => {
+    const stats = cleanupCatalogProducts(products, mappings);
+    if (stats.totalTouched === 0) {
+      setActionNotice('البيانات نظيفة بالفعل ولا توجد قيم شاذة للتصحيح.');
+      return;
+    }
+    onUpdateProducts(stats.updatedProducts);
+    setActionNotice(
+      `تم تنظيف ${stats.totalTouched} صنف (باركود: ${stats.cleanedBarcodes}، أسعار سابقة معكوسة: ${stats.clearedInvalidOldPrices}، تصنيف تلقائي: ${stats.autoCategorized}).`
+    );
+  };
+
+  const commitInlineEdit = () => {
+    if (!inlineEdit) return;
+    const { id, field, value } = inlineEdit;
+    setInlineEdit(null);
+    const trimmed = value.trim();
+    if (!trimmed) return;
+
+    const updated = products.map((p) => {
+      if (p.id !== id) return p;
+      if (field === 'price') {
+        return buildUpdatedProductPrices(p, { price: trimmed }, mappings);
+      }
+      const nextQty = Math.max(0, Math.min(9999, parseInt(trimmed, 10) || 1));
+      return buildUpdatedProductPrices(p, { printQuantity: nextQty }, mappings);
+    });
+    onUpdateProducts(updated);
+  };
+
+  const updatedCount = useMemo(
+    () => products.filter((p) => Boolean(p.priceUpdatedAt)).length,
+    [products]
+  );
+  const queueCount = useMemo(
+    () => products.filter((p) => (printQueue[p.id] || 0) > 0).length,
+    [products, printQueue]
+  );
+  const catalogAudit = useMemo(
+    () => auditProductsCatalog(products, mappings),
+    [products, mappings]
+  );
+
   const filtered = useMemo(() => {
-    if (!searchQuery.trim()) return products;
+    const baseList =
+      quickFilter === 'updated'
+        ? products.filter((p) => Boolean(p.priceUpdatedAt))
+        : quickFilter === 'queue'
+        ? products.filter((p) => (printQueue[p.id] || 0) > 0)
+        : quickFilter === 'issues'
+        ? products.filter((p) => catalogAudit.allIssueIds.has(p.id))
+        : products;
+
+    if (!searchQuery.trim()) return baseList;
     const q = searchQuery
       .toLowerCase()
       .replace(/[أإآ]/g, 'ا')
@@ -160,7 +291,7 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
       .replace(/[\u064B-\u065F\u0670]/g, '')
       .trim();
 
-    return products.filter((p) => {
+    return baseList.filter((p) => {
       const primary = `${p.product_name || ''} ${p['اسم المنتج'] || ''} ${p.barcode || ''} ${p['الباركود'] || ''} ${p.price || ''} ${p['السعر'] || ''} ${p.category || ''} ${p['القسم'] || ''}`
         .toLowerCase()
         .replace(/[أإآ]/g, 'ا')
@@ -181,7 +312,7 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
         return valStr.includes(q);
       });
     });
-  }, [products, searchQuery]);
+  }, [products, searchQuery, quickFilter, printQueue, catalogAudit]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
@@ -190,94 +321,346 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
     return filtered.slice(start, start + PAGE_SIZE);
   }, [filtered, safePage]);
 
-  const totalQuantity = useMemo(
-    () => products.reduce((sum, p) => sum + (Number(p.print_quantity || p.quantity) || 1), 0),
-    [products]
-  );
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-md animate-fadeIn">
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-5xl h-[88vh] flex flex-col shadow-2xl overflow-hidden transition-colors">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950/70">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-600 dark:text-blue-400">
-              <Package className="w-5 h-5" />
+        <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950/70">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-600 dark:text-blue-400">
+              <Package className="w-4 h-4" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">إدارة قائمة الأصناف والمنتجات</h2>
-                <span className="text-xs px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/20 text-blue-600 dark:text-blue-300 font-bold border border-blue-200 dark:border-blue-500/30">
-                  {products.length} صنف ({totalQuantity} ملصق)
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                هذه هي الأصناف التي يتم توليد بطاقات الأسعار لها وطباعتها على الورق
-              </p>
-            </div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">قائمة الأصناف والمنتجات</h2>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/20 text-blue-600 dark:text-blue-300 font-bold font-mono border border-blue-200 dark:border-blue-500/30">
+              {products.length} صنف
+            </span>
           </div>
           <button
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Action Toolbar */}
-        <div className="px-6 py-3 bg-slate-50/50 dark:bg-slate-950/50 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 flex-1 max-w-md">
-            <div className="relative w-full">
-              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+        {/* Action Toolbar & Compact Filters */}
+        <div className="px-5 py-2.5 bg-slate-50/50 dark:bg-slate-950/50 border-b border-slate-200 dark:border-slate-800 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative flex-1 min-w-[200px] max-w-md">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                placeholder="بحث في الأصناف بالاسم أو الباركود أو السعر..."
+                placeholder="بحث بالاسم أو الباركود أو السعر..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-slate-100 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl pr-9 pl-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:border-brand-500 focus:outline-none"
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl pr-8 pl-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:border-brand-500 focus:outline-none"
               />
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                onClick={handleStartAdd}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold shadow-sm transition-all"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>إضافة</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  onClose();
+                  onOpenBulkImport();
+                }}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 border border-emerald-200 dark:border-emerald-700/60 text-emerald-700 dark:text-emerald-300 text-xs font-bold transition-all"
+                title="استيراد ملف إكسل"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>استيراد</span>
+              </button>
+
+              {products.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportProductsToExcel(
+                      selectedIds.size > 0
+                        ? products.filter((p) => selectedIds.has(p.id))
+                        : filtered,
+                      mappings
+                    )
+                  }
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition-all"
+                  title="تصدير الأصناف الحالية إلى ملف إكسل"
+                >
+                  <Download className="w-3.5 h-3.5 text-sky-500" />
+                  <span className="hidden sm:inline">تصدير</span>
+                </button>
+              )}
+
+              {products.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowDiscountPanel((prev) => !prev)}
+                  className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-all ${
+                    showDiscountPanel
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300'
+                  }`}
+                  title="تطبيق خصم جماعي على المحدد أو المعروض"
+                >
+                  <Percent className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">خصم جماعي</span>
+                </button>
+              )}
+
+              {products.length > 0 ? (
+                <button
+                  onClick={handleClearAll}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 border border-rose-200 dark:border-rose-800/50 text-rose-600 dark:text-rose-300 text-xs font-semibold transition-all"
+                  title="تفريغ كل الأصناف"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <button
+                  onClick={handleResetDemo}
+                  className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold border border-slate-200 dark:border-slate-700 transition-all"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>بيانات تجريبية</span>
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleStartAdd}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold shadow-md shadow-brand-600/30 transition-all"
-            >
-              <Plus className="w-4 h-4" />
-              <span>إضافة صنف جديد</span>
-            </button>
-
-            <button
-              onClick={() => {
-                onClose();
-                onOpenBulkImport();
-              }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 border border-emerald-200 dark:border-emerald-700/60 text-emerald-700 dark:text-emerald-300 text-xs font-bold transition-all"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>استيراد من إكسل</span>
-            </button>
-
-            {products.length > 0 ? (
+          {/* Single Clean Filter Tabs Row */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
-                onClick={handleClearAll}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 border border-rose-200 dark:border-rose-800/50 text-rose-600 dark:text-rose-300 text-xs font-semibold transition-all"
-                title="مسح كل الأصناف"
+                type="button"
+                onClick={() => {
+                  setQuickFilter('all');
+                  setCurrentPage(1);
+                }}
+                className={`px-2.5 py-1 rounded-lg font-bold border transition-colors ${
+                  quickFilter === 'all'
+                    ? 'bg-brand-600 text-white border-brand-500'
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                }`}
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">تفريغ القائمة</span>
+                الكل ({products.length})
               </button>
-            ) : (
+              {updatedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickFilter('updated');
+                    setCurrentPage(1);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-bold border transition-colors ${
+                    quickFilter === 'updated'
+                      ? 'bg-rose-600 text-white border-rose-500'
+                      : 'bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/50'
+                  }`}
+                >
+                  المحدّث ({updatedCount})
+                </button>
+              )}
               <button
-                onClick={handleResetDemo}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold border border-slate-200 dark:border-slate-700 transition-all"
+                type="button"
+                onClick={() => {
+                  setQuickFilter('queue');
+                  setCurrentPage(1);
+                }}
+                className={`px-2.5 py-1 rounded-lg font-bold border transition-colors flex items-center gap-1 ${
+                  quickFilter === 'queue'
+                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    : 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/50'
+                }`}
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>استعادة البيانات التجريبية</span>
+                <ShoppingCart className="w-3 h-3" />
+                <span>السلة ({queueCount})</span>
               </button>
-            )}
+              {catalogAudit.totalWithIssues > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickFilter('issues');
+                    setCurrentPage(1);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-bold border transition-colors ${
+                    quickFilter === 'issues'
+                      ? 'bg-rose-600 text-white border-rose-500'
+                      : 'bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/50'
+                  }`}
+                >
+                  تنبيهات ({catalogAudit.totalWithIssues})
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {products.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleCleanupCatalog}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold bg-teal-50 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800/60 transition-colors"
+                  title="تنظيف الباركود من الرموز الزائدة وإزالة الأسعار السابقة المقلوبة وتصنيف الأصناف تلقائياً"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>تنظيف تلقائي</span>
+                </button>
+              )}
+              {catalogAudit.missingBarcodeIds.size > 0 && (
+                <button
+                  type="button"
+                  onClick={handleGenerateMissingBarcodes}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60 transition-colors"
+                  title="توليد باركود EAN-13 تلقائي للأصناف التي لا تملك باركود"
+                >
+                  <Wand2 className="w-3 h-3" />
+                  <span>إكمال الباركود ({catalogAudit.missingBarcodeIds.size})</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {/* Collapsible Bulk Discount Calculator */}
+          {showDiscountPanel && (
+            <div className="p-2.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-2 text-xs animate-fadeIn">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-amber-900 dark:text-amber-200">
+                  خصم على {selectedIds.size > 0 ? `${selectedIds.size} صنف محدد` : `نتائج الفلتر (${filtered.length})`}:
+                </span>
+                <select
+                  value={discountMode}
+                  onChange={(e) => setDiscountMode(e.target.value as 'percent' | 'fixed')}
+                  className="bg-white dark:bg-slate-900 border border-amber-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-bold text-slate-900 dark:text-white"
+                >
+                  <option value="percent">نسبة مئوية (%)</option>
+                  <option value="fixed">مبلغ ثابت (ر.س)</option>
+                </select>
+                <input
+                  type="number"
+                  min="1"
+                  max={discountMode === 'percent' ? 95 : 9999}
+                  step="0.5"
+                  value={discountValue}
+                  onChange={(e) => setDiscountValue(e.target.value)}
+                  className="w-20 bg-white dark:bg-slate-900 border border-amber-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-mono font-bold text-center text-slate-900 dark:text-white"
+                />
+                <select
+                  value={discountRounding}
+                  onChange={(e) =>
+                    setDiscountRounding(e.target.value as 'none' | '0.95' | '0.50' | 'integer')
+                  }
+                  className="bg-white dark:bg-slate-900 border border-amber-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-800 dark:text-slate-200"
+                >
+                  <option value="0.95">تقريب إلى .95</option>
+                  <option value="0.50">تقريب إلى .50</option>
+                  <option value="integer">رقم صحيح</option>
+                  <option value="none">بدون تقريب</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetSet =
+                      selectedIds.size > 0
+                        ? selectedIds
+                        : new Set(filtered.map((p) => p.id));
+                    const { updatedProducts, updatedCount: cnt } = applyBulkDiscountToProducts(
+                      products,
+                      targetSet,
+                      {
+                        mode: discountMode,
+                        value: Number(discountValue) || 0,
+                        rounding: discountRounding,
+                      },
+                      mappings
+                    );
+                    if (cnt > 0) {
+                      onUpdateProducts(updatedProducts);
+                      setActionNotice(`تم تطبيق الخصم على ${cnt} صنف ونقل السعر القديم إلى "السعر السابق".`);
+                      setShowDiscountPanel(false);
+                    } else {
+                      setActionNotice('لم يتم تعديل أي صنف (تأكد من قيمة الخصم والأسعار).');
+                    }
+                  }}
+                  className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold transition-colors"
+                >
+                  تطبيق الخصم
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDiscountPanel(false)}
+                  className="px-2 py-1 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-amber-100 dark:hover:bg-slate-800 font-semibold"
+                >
+                  إغلاق
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Contextual Multi-Select Bar */}
+          {selectedIds.size > 0 && (
+            <div className="p-2 rounded-xl bg-brand-50 dark:bg-brand-950/40 border border-brand-300 dark:border-brand-800 flex flex-wrap items-center justify-between gap-2 text-xs animate-fadeIn">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-brand-800 dark:text-brand-200">
+                  تم تحديد {selectedIds.size} صنف
+                </span>
+                {filtered.length > selectedIds.size && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(new Set(filtered.map((p) => p.id)))}
+                    className="text-[11px] font-bold text-brand-600 dark:text-brand-400 hover:underline"
+                  >
+                    تحديد كل النتائج ({filtered.length})
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                {onAddToPrintQueue && (
+                  <button
+                    type="button"
+                    onClick={handleAddSelectedToQueue}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold"
+                  >
+                    <ShoppingCart className="w-3 h-3" />
+                    <span>إضافة للسلة</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleDeleteSelected}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>حذف المحدد</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(new Set())}
+                  className="px-2 py-1 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 font-semibold"
+                >
+                  إلغاء
+                </button>
+              </div>
+            </div>
+          )}
+
+          {actionNotice && (
+            <div className="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 text-[11px] font-bold flex items-center justify-between">
+              <span>✓ {actionNotice}</span>
+              <button type="button" onClick={() => setActionNotice(null)} className="text-xs opacity-70 hover:opacity-100">
+                ✕
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Modal Body: Table or Edit Form */}
@@ -319,7 +702,11 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">السعر الحالي (ر.س) *</label>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold flex items-center gap-1">
+                    <span>السعر الحالي (</span>
+                    <SaudiRiyalIcon />
+                    <span>) *</span>
+                  </label>
                   <input
                     type="text"
                     required
@@ -483,44 +870,197 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
               <table className="w-full text-right text-xs">
                 <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400 uppercase tracking-wider sticky top-0 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="p-3">#</th>
-                    <th className="p-3">اسم المنتج</th>
-                    <th className="p-3">السعر الحالي</th>
-                    <th className="p-3">السعر السابق</th>
-                    <th className="p-3">الباركود</th>
-                    <th className="p-3">الوحدة</th>
-                    <th className="p-3 text-center">عدد الملصقات</th>
-                    <th className="p-3">القسم / المنشأ</th>
-                    <th className="p-3 text-center">إجراءات</th>
+                    <th className="py-2.5 px-3 w-12">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={
+                            paginatedFiltered.length > 0 &&
+                            paginatedFiltered.every((p) => selectedIds.has(p.id))
+                          }
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setSelectedIds((prev) => {
+                              const next = new Set(prev);
+                              for (const item of paginatedFiltered) {
+                                if (checked) next.add(item.id);
+                                else next.delete(item.id);
+                              }
+                              return next;
+                            });
+                          }}
+                          className="rounded border-slate-300 text-brand-600 focus:ring-0"
+                          title="تحديد كل أصناف الصفحة"
+                        />
+                        <span>#</span>
+                      </label>
+                    </th>
+                    <th className="py-2.5 px-3">المنتج</th>
+                    <th className="py-2.5 px-3">السعر</th>
+                    <th className="py-2.5 px-3">الباركود / الوحدة</th>
+                    <th className="py-2.5 px-3 text-center">الكمية</th>
+                    <th className="py-2.5 px-3 text-center">إجراءات</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60 bg-white dark:bg-slate-900/40">
                   {paginatedFiltered.map((p, idx) => {
                     const rowNum = (safePage - 1) * PAGE_SIZE + idx + 1;
+                    const isRowSelected = selectedIds.has(p.id);
                     const name = p.product_name || p['اسم المنتج'] || '-';
                     const price = p.price || p['السعر'] || '-';
                     const oldPrice = p.old_price || p['السعر السابق'] || '';
                     const barcode = p.barcode || p['الباركود'] || '-';
-                    const unit = p.unit || p['الوحدة'] || '-';
+                    const unit = p.unit || p['الوحدة'] || '';
                     const qty = p.print_quantity || p.quantity || 1;
-                    const cat = p.category || p['القسم'] || p.origin || p['بلد المنشأ'] || '-';
+                    const cat = p.category || p['القسم'] || p.origin || p['بلد المنشأ'] || '';
+                    const issueFlags = catalogAudit.byProductId.get(p.id);
 
                     return (
-                      <tr key={p.id || rowNum} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                        <td className="p-3 text-slate-400 font-mono">{rowNum}</td>
-                        <td className="p-3 font-semibold text-slate-900 dark:text-white max-w-xs">{name}</td>
-                        <td className="p-3 text-emerald-600 dark:text-emerald-400 font-bold">{price} ر.س</td>
-                        <td className="p-3 text-slate-400 line-through">{oldPrice ? `${oldPrice} ر.س` : '-'}</td>
-                        <td className="p-3 font-mono text-slate-600 dark:text-slate-300">{barcode}</td>
-                        <td className="p-3 text-slate-600 dark:text-slate-300">{unit}</td>
-                        <td className="p-3 text-center">
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-mono font-bold text-xs">
-                            {qty}
-                          </span>
+                      <tr
+                        key={p.id || rowNum}
+                        className={`transition-colors ${
+                          isRowSelected
+                            ? 'bg-brand-50/60 dark:bg-brand-950/30'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        }`}
+                      >
+                        <td className="py-2.5 px-3 text-slate-400 font-mono text-[11px]">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={isRowSelected}
+                              onChange={() => toggleSelectRow(p.id)}
+                              className="rounded border-slate-300 text-brand-600 focus:ring-0"
+                            />
+                            <span>{rowNum}</span>
+                          </label>
                         </td>
-                        <td className="p-3 text-slate-500 dark:text-slate-400">{cat}</td>
-                        <td className="p-3">
+                        <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-white max-w-xs">
+                          <div>{name}</div>
+                          {cat && cat !== '-' && (
+                            <div className="text-[10px] text-slate-400 font-normal mt-0.5">{cat}</div>
+                          )}
+                          {issueFlags && (
+                            <div className="flex flex-wrap gap-1 mt-1 text-[10px] font-bold">
+                              {issueFlags.zeroPrice && (
+                                <span className="px-1.5 py-0.2 rounded bg-rose-500/15 text-rose-600 dark:text-rose-300">
+                                  سعر صفر/ناقص
+                                </span>
+                              )}
+                              {issueFlags.priceAboveOld && (
+                                <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                  السعر أعلى من السابق
+                                </span>
+                              )}
+                              {issueFlags.missingBarcode && (
+                                <span className="px-1.5 py-0.2 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                  بدون باركود
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          {inlineEdit?.id === p.id && inlineEdit.field === 'price' ? (
+                            <input
+                              type="text"
+                              autoFocus
+                              value={inlineEdit.value}
+                              onChange={(e) =>
+                                setInlineEdit({ ...inlineEdit, value: e.target.value })
+                              }
+                              onBlur={commitInlineEdit}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') commitInlineEdit();
+                                else if (e.key === 'Escape') setInlineEdit(null);
+                              }}
+                              className="w-20 bg-white dark:bg-slate-950 border-2 border-emerald-500 rounded-lg px-2 py-0.5 text-xs font-mono font-bold text-emerald-700 dark:text-emerald-300 focus:outline-none text-center"
+                            />
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setInlineEdit({
+                                    id: p.id,
+                                    field: 'price',
+                                    value: String(price === '-' ? '' : price),
+                                  })
+                                }
+                                title="انقر لتعديل السعر مباشرة"
+                                className="text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-1 hover:underline decoration-dashed cursor-text"
+                              >
+                                {price} <SaudiRiyalIcon />
+                              </button>
+                              {oldPrice && (
+                                <span className="text-[11px] text-slate-400 line-through inline-flex items-center gap-0.5">
+                                  {oldPrice} <SaudiRiyalIcon />
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300">{barcode}</div>
+                          {unit && unit !== '-' && (
+                            <div className="text-[10px] text-slate-400">{unit}</div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          {inlineEdit?.id === p.id && inlineEdit.field === 'qty' ? (
+                            <input
+                              type="number"
+                              min="0"
+                              max="9999"
+                              autoFocus
+                              value={inlineEdit.value}
+                              onChange={(e) =>
+                                setInlineEdit({ ...inlineEdit, value: e.target.value })
+                              }
+                              onBlur={commitInlineEdit}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') commitInlineEdit();
+                                else if (e.key === 'Escape') setInlineEdit(null);
+                              }}
+                              className="w-16 bg-white dark:bg-slate-950 border-2 border-brand-500 rounded-lg px-1.5 py-0.5 text-xs font-mono font-bold text-slate-900 dark:text-white focus:outline-none text-center"
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInlineEdit({
+                                  id: p.id,
+                                  field: 'qty',
+                                  value: String(qty),
+                                })
+                              }
+                              title="انقر لتعديل الكمية مباشرة"
+                              className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-brand-50 dark:hover:bg-brand-950/50 text-slate-700 dark:text-slate-200 font-mono font-bold text-xs border border-slate-200 dark:border-slate-700 hover:border-brand-400 transition-colors cursor-text"
+                            >
+                              {qty}
+                            </button>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3">
                           <div className="flex items-center justify-center gap-1.5">
+                            {onAddToPrintQueue && (
+                              <button
+                                type="button"
+                                onClick={() => onAddToPrintQueue(p.id, Number(qty) || 1)}
+                                className={`p-1.5 rounded-lg transition-colors ${
+                                  printQueue[p.id]
+                                    ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                                }`}
+                                title={
+                                  printQueue[p.id]
+                                    ? `في سلة الطباعة (${printQueue[p.id]})`
+                                    : 'إضافة لسلة الطباعة'
+                                }
+                              >
+                                <ShoppingCart className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             <button
                               onClick={() => handleStartEdit(p)}
                               className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-brand-600 dark:hover:text-brand-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
@@ -572,13 +1112,25 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
               </button>
             </div>
           )}
-          <button
-            onClick={onClose}
-            className="flex items-center gap-1.5 px-6 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold shadow-md shadow-brand-600/30 transition-all"
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            <span>حفظ وإغلاق</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {onOpenPrintQueue && queueCount > 0 && (
+              <button
+                type="button"
+                onClick={onOpenPrintQueue}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold shadow-sm transition-all"
+              >
+                <ShoppingCart className="w-3.5 h-3.5" />
+                <span>طباعة السلة ({queueCount})</span>
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold shadow-md shadow-brand-600/30 transition-all"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>حفظ وإغلاق</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

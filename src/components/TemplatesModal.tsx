@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { TagTemplate } from '../types';
 import { PRESET_TEMPLATES } from '../data/presetTemplates';
-import { downloadTemplateSvg } from '../utils/tagRenderer';
+import { downloadTemplateSvg, renderTagToCanvas } from '../utils/tagRenderer';
 import {
   loadCustomTemplatesFromStorage,
   saveCustomTemplatesToStorage,
@@ -26,6 +26,119 @@ import {
   readAndCompressImageFile,
   createTemplateFromUploadedImage,
 } from '../utils/storage';
+
+const templateThumbnailCache = new Map<string, string>();
+
+function buildThumbnailCacheKey(tpl: TagTemplate): string {
+  const firstEl = tpl.elements[0];
+  const lastEl = tpl.elements[tpl.elements.length - 1];
+  return [
+    tpl.id,
+    tpl.widthMm,
+    tpl.heightMm,
+    tpl.backgroundColor || '',
+    tpl.borderColor || '',
+    tpl.borderWidth || 0,
+    tpl.borderRadius || 0,
+    tpl.backgroundImage?.length || 0,
+    tpl.elements.length,
+    firstEl?.text || firstEl?.fillColor || '',
+    lastEl?.text || lastEl?.fillColor || '',
+  ].join('|');
+}
+
+const TemplateThumbnail: React.FC<{ tpl: TagTemplate }> = ({ tpl }) => {
+  const cacheKey = buildThumbnailCacheKey(tpl);
+  const [thumbUrl, setThumbUrl] = useState<string | null>(
+    () => templateThumbnailCache.get(cacheKey) || null
+  );
+  const [isVisible, setIsVisible] = useState<boolean>(() => templateThumbnailCache.has(cacheKey));
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const cached = templateThumbnailCache.get(cacheKey);
+    if (cached) {
+      setThumbUrl(cached);
+      setIsVisible(true);
+      return;
+    }
+
+    const node = containerRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setIsVisible(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setIsVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '160px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [cacheKey]);
+
+  useEffect(() => {
+    if (!isVisible) return;
+    const cached = templateThumbnailCache.get(cacheKey);
+    if (cached) {
+      setThumbUrl(cached);
+      return;
+    }
+
+    let cancelled = false;
+    const maxDimMm = Math.max(tpl.widthMm || 60, tpl.heightMm || 40, 20);
+    const thumbDpi = Math.max(42, Math.min(125, Math.round(((360 / maxDimMm) * 25.4))));
+
+    renderTagToCanvas(tpl, undefined, undefined, thumbDpi)
+      .then((canvas) => {
+        if (cancelled) return;
+        const url = canvas.toDataURL('image/png');
+        templateThumbnailCache.set(cacheKey, url);
+        setThumbUrl(url);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isVisible, cacheKey, tpl]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="w-full h-36 mb-3 rounded-lg bg-slate-200/70 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 flex items-center justify-center p-2 overflow-hidden relative"
+    >
+      {thumbUrl ? (
+        <img
+          src={thumbUrl}
+          alt={tpl.name}
+          className="max-w-full max-h-full w-auto h-auto object-contain rounded shadow-sm bg-white"
+        />
+      ) : (
+        <div
+          style={{ aspectRatio: `${tpl.widthMm} / ${tpl.heightMm}` }}
+          className="h-full max-w-full rounded bg-white/80 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 animate-pulse flex items-center justify-center text-[10px] text-slate-400"
+        >
+          جاري العرض...
+        </div>
+      )}
+
+      {tpl.isLocked && (
+        <span
+          className="absolute top-1.5 left-1.5 p-1 rounded-md bg-amber-500 text-slate-950 text-[9px] font-bold shadow"
+          title="قالب مقفل لتعديل الأسعار فقط"
+        >
+          <Lock className="w-2.5 h-2.5" />
+        </span>
+      )}
+    </div>
+  );
+};
 
 interface TemplatesModalProps {
   isOpen: boolean;
@@ -536,8 +649,6 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
 
           {(activeTab === 'presets' ? filteredPresetTemplates : filteredSavedTemplates).map((tpl) => {
             const isSelected = tpl.id === currentTemplateId;
-            const uploadedBgEl = tpl.elements.find((e) => e.id === 'el_template_bg' && e.type === 'image');
-            const previewBgUrl = uploadedBgEl?.imageUrl || tpl.backgroundImage;
 
             return (
               <div
@@ -553,35 +664,8 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
                 }`}
               >
                 <div>
-                  {/* Template Card Mockup */}
-                  <div
-                    style={{
-                      aspectRatio: `${tpl.widthMm} / ${tpl.heightMm}`,
-                      backgroundColor: tpl.backgroundColor || '#ffffff',
-                      borderRadius: '4px',
-                      backgroundImage: previewBgUrl ? `url(${previewBgUrl})` : undefined,
-                      backgroundSize: uploadedBgEl ? 'cover' : 'contain',
-                      backgroundPosition: 'center',
-                      backgroundRepeat: 'no-repeat',
-                    }}
-                    className="w-full max-h-32 mb-3 rounded border border-slate-300 dark:border-slate-700 flex flex-col items-center justify-center p-2 text-center overflow-hidden shadow-sm relative"
-                  >
-                    <div className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-[1px] px-2 py-1 rounded shadow-sm">
-                      <div className="text-[9px] font-bold text-slate-800 dark:text-slate-100 truncate max-w-[140px]">
-                        {tpl.elements.find((e) => e.type === 'text')?.text || tpl.name || 'بطاقة أسعار'}
-                      </div>
-                      <div className="text-[13px] font-black text-rose-600 my-0.5">29.95 ر.س</div>
-                    </div>
-
-                    {tpl.isLocked && (
-                      <span
-                        className="absolute top-1 left-1 p-0.5 rounded bg-amber-500 text-slate-950 text-[9px] font-bold"
-                        title="قالب مقفل لتعديل الأسعار فقط"
-                      >
-                        <Lock className="w-2.5 h-2.5" />
-                      </span>
-                    )}
-                  </div>
+                  {/* Live Visual Template Thumbnail */}
+                  <TemplateThumbnail tpl={tpl} />
 
                   <div className="flex items-center justify-between mb-1">
                     <h3 className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-brand-500 dark:group-hover:text-brand-400 transition-colors">

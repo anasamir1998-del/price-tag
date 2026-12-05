@@ -20,8 +20,10 @@ import {
   CheckSquare,
   Square,
   RefreshCw,
-  Plus,
-  Minus,
+  Download,
+  ChevronDown,
+  History,
+  Trash2,
 } from 'lucide-react';
 import {
   TagTemplate,
@@ -44,13 +46,26 @@ import {
   withOldPriceVisibility,
 } from '../../utils/tagRenderer';
 import { downloadFile } from '../../utils/fileDownloader';
-import { safeGetItem, safeSetItem } from '../../utils/storage';
 import {
+  appendPrintHistoryEntry,
+  clearPrintHistoryStorage,
+  loadPrinterCalibrationProfile,
+  loadPrintHistoryFromStorage,
+  PrintHistoryEntry,
+  safeGetItem,
+  safeSetItem,
+  savePrinterCalibrationProfile,
+} from '../../utils/storage';
+import {
+  buildTsplBatchBase64,
   buildZplBatch,
-  fetchLocalPrinters,
+  fetchPrintersWithSource,
   LocalPrinterInfo,
+  PrintBridgeStatus,
+  resolveEffectiveProtocol,
   sendRawZplToPrinter,
 } from '../../utils/zplExporter';
+import { SaudiRiyalIcon } from '../SaudiRiyalIcon';
 
 interface PrintPreviewModalProps {
   isOpen: boolean;
@@ -59,6 +74,9 @@ interface PrintPreviewModalProps {
   onUpdateTemplate?: (template: TagTemplate) => void;
   products: ProductItem[];
   mappings: FieldMapping[];
+  printQueue?: Record<string, number>;
+  initialSource?: 'all' | 'queue' | 'updated';
+  onClearPrintQueue?: () => void;
 }
 
 export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
@@ -68,14 +86,70 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   onUpdateTemplate,
   products,
   mappings,
+  printQueue = {},
+  initialSource = 'all',
+  onClearPrintQueue,
 }) => {
   // Active Sidebar Tab: 'quantities' | 'layout'
   const [activeTab, setActiveTab] = useState<'quantities' | 'layout'>('quantities');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'queue' | 'updated'>(initialSource);
+  const [clearQueueAfterPrint, setClearQueueAfterPrint] = useState<boolean>(true);
+  const [exportMenuOpen, setExportMenuOpen] = useState<boolean>(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
   const [includeOldPrice, setIncludeOldPrice] = useState<boolean>(template.showOldPrice !== false);
 
   useEffect(() => {
     setIncludeOldPrice(template.showOldPrice !== false);
   }, [isOpen, template.showOldPrice]);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSourceFilter(initialSource || 'all');
+      setDefaultOverrideQty(null);
+      setItemQuantities({});
+      setSidebarPage(1);
+      setCurrentPageIndex(0);
+      setExportMenuOpen(false);
+    }
+  }, [isOpen, initialSource]);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [exportMenuOpen]);
+
+  const handleSwitchSource = (nextSource: 'all' | 'queue' | 'updated') => {
+    setSourceFilter(nextSource);
+    setDefaultOverrideQty(null);
+    setItemQuantities({});
+    setSidebarPage(1);
+    setCurrentPageIndex(0);
+  };
+
+  const queueProductsCount = useMemo(
+    () => products.filter((p) => (printQueue[p.id] || 0) > 0).length,
+    [products, printQueue]
+  );
+  const updatedProductsCount = useMemo(
+    () => products.filter((p) => Boolean(p.priceUpdatedAt)).length,
+    [products]
+  );
+
+  const sourceProducts = useMemo(() => {
+    if (sourceFilter === 'queue') {
+      return products.filter((p) => (printQueue[p.id] || 0) > 0);
+    }
+    if (sourceFilter === 'updated') {
+      return products.filter((p) => Boolean(p.priceUpdatedAt));
+    }
+    return products;
+  }, [products, sourceFilter, printQueue]);
 
   const handleToggleOldPrice = (checked: boolean) => {
     setIncludeOldPrice(checked);
@@ -90,10 +164,62 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sidebarPage, setSidebarPage] = useState<number>(1);
   const SIDEBAR_PAGE_SIZE = 50;
+  const [showHistoryPanel, setShowHistoryPanel] = useState<boolean>(false);
+  const [printHistory, setPrintHistory] = useState<PrintHistoryEntry[]>(() =>
+    loadPrintHistoryFromStorage()
+  );
+
+  const recordBatchHistory = (
+    method: 'zpl' | 'tspl' | 'browser' | 'pdf' | 'docx',
+    items: ProductItem[]
+  ) => {
+    if (!items || items.length === 0) return;
+    const quantitiesById: Record<string, number> = {};
+    const namesSet: string[] = [];
+    const seenNames = new Set<string>();
+    for (const item of items) {
+      if (!item?.id) continue;
+      quantitiesById[item.id] = (quantitiesById[item.id] || 0) + 1;
+      const nm = String(item.product_name || item['اسم المنتج'] || '').trim();
+      if (nm && !seenNames.has(nm) && namesSet.length < 5) {
+        seenNames.add(nm);
+        namesSet.push(nm);
+      }
+    }
+    const wMm = pageConfig.orientation === 'portrait' ? pageConfig.widthMm : pageConfig.heightMm;
+    const hMm = pageConfig.orientation === 'portrait' ? pageConfig.heightMm : pageConfig.widthMm;
+    const updated = appendPrintHistoryEntry({
+      templateName: template.name || 'قالب',
+      sizeLabel: `${wMm}×${hMm} مم`,
+      method,
+      totalLabels: items.length,
+      uniqueItems: Object.keys(quantitiesById).length,
+      itemNames: namesSet,
+      quantitiesById,
+    });
+    setPrintHistory(updated);
+  };
+
+  const handleRestoreHistoryBatch = (entry: PrintHistoryEntry) => {
+    setSourceFilter('all');
+    setQuantityMode('custom');
+    setDefaultOverrideQty(0);
+    setItemQuantities(entry.quantitiesById || {});
+    setSidebarPage(1);
+    setCurrentPageIndex(0);
+    setShowHistoryPanel(false);
+    setPrintBanner({
+      type: 'success',
+      text: `✅ تم استرجاع دفعة "${entry.templateName}" (${entry.totalLabels} ملصق) — جاهزة لإعادة الطباعة.`,
+    });
+  };
 
   const getProductQty = (prod: ProductItem): number => {
     if (itemQuantities[prod.id] !== undefined) return itemQuantities[prod.id];
     if (defaultOverrideQty !== null) return defaultOverrideQty;
+    if (sourceFilter === 'queue' && printQueue[prod.id] !== undefined) {
+      return printQueue[prod.id];
+    }
     const rawQty = prod.print_quantity !== undefined ? prod.print_quantity : prod.quantity;
     const parsed = parseInt(String(rawQty), 10);
     return isNaN(parsed) || parsed < 0 ? 1 : parsed;
@@ -108,8 +234,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         if (parsed && parsed.pageSize && parsed.widthMm && parsed.heightMm && parsed.margins) {
           const isSavedLabel =
             String(parsed.pageSize).startsWith('Label_') || parsed.printerType === 'thermal_label';
+          const normalizedDpi =
+            isSavedLabel && parsed.printDpi === 300 && !parsed.thermalDpiExplicit
+              ? 203
+              : parsed.printDpi;
           return {
             ...parsed,
+            printDpi: normalizedDpi ?? (isSavedLabel ? 203 : 300),
             thermalMonochrome:
               parsed.thermalMonochrome !== undefined ? parsed.thermalMonochrome : isSavedLabel,
           } as PageConfig;
@@ -144,7 +275,39 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   useEffect(() => {
     safeSetItem('pricetag_printer_config', JSON.stringify(pageConfig));
+    const isThermal =
+      pageConfig.pageSize.startsWith('Label_') || pageConfig.printerType === 'thermal_label';
+    if (isThermal) {
+      savePrinterCalibrationProfile(pageConfig.printerName, pageConfig.pageSize, {
+        labelLanguage: pageConfig.labelLanguage,
+        thermalDarkness: pageConfig.thermalDarkness,
+        printDpi: pageConfig.printDpi,
+        thermalDpiExplicit: pageConfig.thermalDpiExplicit,
+        printRotation: pageConfig.printRotation,
+        printOffsetXMm: pageConfig.printOffsetXMm,
+        printOffsetYMm: pageConfig.printOffsetYMm,
+      });
+    }
   }, [pageConfig]);
+
+  const handleSelectPrinterName = (nextPrinter: string) => {
+    setPageConfig((prev) => {
+      const isThermal =
+        prev.pageSize.startsWith('Label_') || prev.printerType === 'thermal_label';
+      const saved = isThermal
+        ? loadPrinterCalibrationProfile(nextPrinter, prev.pageSize)
+        : null;
+      if (saved) {
+        return {
+          ...prev,
+          printerName: nextPrinter,
+          ...saved,
+          printDpi: saved.thermalDpiExplicit ? saved.printDpi || 203 : 203,
+        };
+      }
+      return { ...prev, printerName: nextPrinter };
+    });
+  };
 
   const isSingleLabelMode =
     pageConfig.pageSize.startsWith('Label_') || pageConfig.printerType === 'thermal_label';
@@ -184,29 +347,37 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   const [exportType, setExportType] = useState<'pdf' | 'docx' | 'print' | 'zpl' | null>(null);
   const [progress, setProgress] = useState<{ current: number; total: number }>({ current: 0, total: 0 });
 
-  // Local Windows Printers State (for direct native ZPL / BPL-Z printing)
+  // Local Windows Printers & Silent Print Agent State
   const [localPrinters, setLocalPrinters] = useState<LocalPrinterInfo[]>([]);
+  const [bridgeStatus, setBridgeStatus] = useState<PrintBridgeStatus>({
+    connected: false,
+    source: 'none',
+  });
   const [loadingPrinters, setLoadingPrinters] = useState<boolean>(false);
   const [printBanner, setPrintBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
 
+  const baseUrl = (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL || '/';
+  const agentZipUrl = `${baseUrl}downloads/PriceTagPrintAgent.zip`;
+
   const refreshPrinters = async () => {
     setLoadingPrinters(true);
     try {
-      const printers = await fetchLocalPrinters();
+      const { printers, bridge } = await fetchPrintersWithSource();
+      setBridgeStatus(bridge);
       setLocalPrinters(printers);
       if (printers.length > 0) {
         setPageConfig((prev) => {
           const exists = prev.printerName && printers.some((p) => p.name === prev.printerName);
           if (exists) return prev;
-          const preferredZpl = printers.find((p) => p.isZpl);
-          if (!preferredZpl) return prev;
-          return { ...prev, printerName: preferredZpl.name };
+          const preferredLabel = printers.find((p) => p.isLabel || p.isZpl);
+          if (!preferredLabel) return prev;
+          return { ...prev, printerName: preferredLabel.name };
         });
       }
     } catch (e) {
-      // Silently ignore if running as static build without local Vite print middleware
+      setBridgeStatus({ connected: false, source: 'none' });
     } finally {
       setLoadingPrinters(false);
     }
@@ -233,7 +404,10 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   const expandedProducts = useMemo<ProductItem[]>(() => {
     const list: ProductItem[] = [];
 
-    if (!products || products.length === 0) {
+    if (!sourceProducts || sourceProducts.length === 0) {
+      if (sourceFilter !== 'all') {
+        return [];
+      }
       // Single template printing mode (e.g. no products imported)
       const count = Math.max(1, globalCopies);
       for (let i = 0; i < count; i++) {
@@ -242,7 +416,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       return list;
     }
 
-    products.forEach((prod) => {
+    sourceProducts.forEach((prod) => {
       let count = 1;
       if (quantityMode === 'uniform') {
         count = Math.max(0, globalCopies);
@@ -256,19 +430,28 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     });
 
     return list;
-  }, [products, itemQuantities, defaultOverrideQty, quantityMode, globalCopies, template.name]);
+  }, [
+    sourceProducts,
+    sourceFilter,
+    itemQuantities,
+    defaultOverrideQty,
+    quantityMode,
+    globalCopies,
+    template.name,
+    printQueue,
+  ]);
 
   // Filtered products for UI search in quantity manager
   const filteredProducts = useMemo(() => {
-    if (!searchQuery.trim()) return products;
+    if (!searchQuery.trim()) return sourceProducts;
     const q = searchQuery.toLowerCase().trim();
-    return products.filter((p) => {
+    return sourceProducts.filter((p) => {
       const name = String(p.product_name || p['اسم المنتج'] || '').toLowerCase();
       const code = String(p.barcode || p['الباركود'] || '').toLowerCase();
       const category = String(p.category || p['القسم'] || '').toLowerCase();
       return name.includes(q) || code.includes(q) || category.includes(q);
     });
-  }, [products, searchQuery]);
+  }, [sourceProducts, searchQuery]);
 
   const totalSidebarPages = Math.max(1, Math.ceil(filteredProducts.length / SIDEBAR_PAGE_SIZE));
   const safeSidebarPage = Math.min(sidebarPage, totalSidebarPages);
@@ -329,17 +512,29 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       const effH = nextOrientation === 'portrait' ? heightMm : widthMm;
 
       if (isSingleLabel) {
-        setPageConfig((prev) => ({
-          ...prev,
-          pageSize: size,
-          orientation: nextOrientation,
-          widthMm,
-          heightMm,
-          margins: { top: 0, bottom: 0, left: 0, right: 0 },
-          printerType: 'thermal_label',
-          thermalMonochrome: true,
-          printDpi: prev.printDpi || 203,
-        }));
+        setPageConfig((prev) => {
+          const savedProfile = loadPrinterCalibrationProfile(prev.printerName, size);
+          const defaultDpi =
+            prev.printerType === 'thermal_label' && prev.thermalDpiExplicit
+              ? prev.printDpi || 203
+              : 203;
+          return {
+            ...prev,
+            pageSize: size,
+            orientation: nextOrientation,
+            widthMm,
+            heightMm,
+            margins: { top: 0, bottom: 0, left: 0, right: 0 },
+            printerType: 'thermal_label',
+            thermalMonochrome: true,
+            ...(savedProfile || {}),
+            printDpi: savedProfile
+              ? savedProfile.thermalDpiExplicit
+                ? savedProfile.printDpi || 203
+                : 203
+              : defaultDpi,
+          };
+        });
         setGridConfig((prev) => ({
           ...prev,
           tagWidthMm: effW,
@@ -379,17 +574,29 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   // Quick 1-click preset: 60 × 40 mm dedicated label/barcode printer
   const apply60x40LabelPrinterPreset = () => {
-    setPageConfig((prev) => ({
-      ...prev,
-      pageSize: 'Label_60x40',
-      orientation: 'landscape',
-      widthMm: 40,
-      heightMm: 60,
-      margins: { top: 0, bottom: 0, left: 0, right: 0 },
-      printerType: 'thermal_label',
-      printDpi: prev.printDpi || 203,
-      thermalMonochrome: true,
-    }));
+    setPageConfig((prev) => {
+      const savedProfile = loadPrinterCalibrationProfile(prev.printerName, 'Label_60x40');
+      const defaultDpi =
+        prev.printerType === 'thermal_label' && prev.thermalDpiExplicit
+          ? prev.printDpi || 203
+          : 203;
+      return {
+        ...prev,
+        pageSize: 'Label_60x40',
+        orientation: 'landscape',
+        widthMm: 40,
+        heightMm: 60,
+        margins: { top: 0, bottom: 0, left: 0, right: 0 },
+        printerType: 'thermal_label',
+        thermalMonochrome: true,
+        ...(savedProfile || {}),
+        printDpi: savedProfile
+          ? savedProfile.thermalDpiExplicit
+            ? savedProfile.printDpi || 203
+            : 203
+          : defaultDpi,
+      };
+    });
     setGridConfig((prev) => ({
       ...prev,
       tagWidthMm: 60,
@@ -461,7 +668,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       const endIndex = Math.min(totalItems, startIndex + calculatedGrid.tagsPerPage);
 
       for (let i = startIndex; i < endIndex; i++) {
-        const item = expandedProducts[i] || products[0] || { id: 'default' };
+        const item = expandedProducts[i] || sourceProducts[0] || { id: 'default' };
         const canvas = await renderTagToCanvas(renderTemplate, item, mappings, 150, {
           thermalMonochrome: Boolean(pageConfig.thermalMonochrome),
         }); // Fast 150 DPI for UI preview
@@ -549,54 +756,90 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   };
 
   const selectedPrinterObj = useMemo(
-    () => localPrinters.find((p) => p.name === pageConfig.printerName) || localPrinters.find((p) => p.isZpl),
+    () =>
+      localPrinters.find((p) => p.name === pageConfig.printerName) ||
+      localPrinters.find((p) => p.isLabel || p.isZpl),
     [localPrinters, pageConfig.printerName]
   );
 
-  // Direct Native ZPL II RAW Printing (Bypasses Edge Dialog & Windows GDI Driver Completely)
-  const handleDirectZplPrint = async () => {
-    if (expandedProducts.length === 0) {
-      alert('الرجاء تحديد كمية ملصق واحد على الأقل للطباعة');
-      return;
-    }
-
+  const printZplOrTsplItems = async (itemsToPrint: ProductItem[], isTestLabel = false) => {
     const targetPrinter = pageConfig.printerName || selectedPrinterObj?.name;
     if (!targetPrinter) {
       setPrintBanner({
         type: 'error',
-        text: 'لم يتم اختيار طابعة ملصقات بعد. تأكد من توصيل الطابعة واضغط على تحديث قائمة الطابعات.',
+        text: 'لم يتم العثور على طابعة متصلة. ثبّت برنامج الطباعة المساعد أو تأكد من توصيل الطابعة واضغط تحديث.',
       });
       return;
     }
 
+    const activeProtocol = resolveEffectiveProtocol(selectedPrinterObj, pageConfig.labelLanguage);
+
     setExporting(true);
     setExportType('zpl');
     setPrintBanner(null);
-    setProgress({ current: 0, total: totalItems });
+    setProgress({ current: 0, total: Math.max(1, itemsToPrint.length) });
 
     try {
-      const zplData = await buildZplBatch(
-        renderTemplate,
-        expandedProducts,
-        mappings,
-        pageConfig,
-        (current, total) => setProgress({ current, total })
-      );
-      await sendRawZplToPrinter(targetPrinter, zplData);
+      if (activeProtocol === 'tspl') {
+        const tsplBase64 = await buildTsplBatchBase64(
+          renderTemplate,
+          itemsToPrint,
+          mappings,
+          pageConfig,
+          (current, total) => setProgress({ current, total })
+        );
+        await sendRawZplToPrinter(targetPrinter, tsplBase64, 'base64');
+      } else {
+        const zplData = await buildZplBatch(
+          renderTemplate,
+          itemsToPrint,
+          mappings,
+          pageConfig,
+          (current, total) => setProgress({ current, total })
+        );
+        await sendRawZplToPrinter(targetPrinter, zplData, 'utf8');
+      }
+
+      if (!isTestLabel) {
+        recordBatchHistory(activeProtocol, itemsToPrint);
+        if (sourceFilter === 'queue' && clearQueueAfterPrint) {
+          onClearPrintQueue?.();
+        }
+      }
+
       setPrintBanner({
         type: 'success',
-        text: `✅ تم إرسال ${expandedProducts.length} ملصق مباشرة إلى طابعة "${targetPrinter}" بمقاس ${sheetWidthMm}×${sheetHeightMm} مم بدون تدخل المتصفح.`,
+        text: isTestLabel
+          ? `✅ تم إرسال ملصق تجريبي واحد (1) إلى طابعة "${targetPrinter}" (${activeProtocol.toUpperCase()}) للمعاينة.`
+          : `✅ تم إرسال ${itemsToPrint.length} ملصق مباشرة (${activeProtocol.toUpperCase()}) إلى طابعة "${targetPrinter}" بمقاس ${sheetWidthMm}×${sheetHeightMm} مم.`,
       });
     } catch (err: any) {
       console.error(err);
       setPrintBanner({
         type: 'error',
-        text: `⚠️ تعذر الإرسال المباشر إلى الطابعة "${targetPrinter}": ${err?.message || 'تأكد من تشغيل التطبيق عبر تشغيل_التطبيق.bat وأن الطابعة متصلة'}`,
+        text: `⚠️ تعذر الإرسال المباشر إلى الطابعة "${targetPrinter}": ${err?.message || 'تأكد من تشغيل برنامج الطباعة المساعد على الويندوز وأن الطابعة متصلة'}`,
       });
     } finally {
       setExporting(false);
       setExportType(null);
     }
+  };
+
+  // Direct Native ZPL II / TSPL RAW Printing (Bypasses Edge Dialog & Windows GDI Driver Completely)
+  const handleDirectZplPrint = async () => {
+    if (expandedProducts.length === 0) {
+      alert('الرجاء تحديد كمية ملصق واحد على الأقل للطباعة');
+      return;
+    }
+    await printZplOrTsplItems(expandedProducts, false);
+  };
+
+  // Print exactly 1 test label for alignment & heat verification before a large batch
+  const handleTestSingleLabelPrint = async () => {
+    const sampleItem =
+      expandedProducts[0] ||
+      sourceProducts[0] || { id: 'test_label', product_name: template.name || 'ملصق تجريبي' };
+    await printZplOrTsplItems([sampleItem], true);
   };
 
   // Download Raw ZPL File (.zpl)
@@ -790,6 +1033,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
       setExporting(false);
       setExportType(null);
+      recordBatchHistory('browser', expandedProducts);
 
       iframe.contentWindow.focus();
       iframe.contentWindow.print();
@@ -813,79 +1057,162 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   // Active distinct products count
   const activeProductsCount = useMemo(
-    () => products.filter((p) => getProductQty(p) > 0).length,
-    [products, itemQuantities, defaultOverrideQty]
+    () => sourceProducts.filter((p) => getProductQty(p) > 0).length,
+    [sourceProducts, itemQuantities, defaultOverrideQty, sourceFilter, printQueue]
   );
+
+  const hasLabelSizeMismatch =
+    isSingleLabelMode &&
+    (Math.round(template.widthMm) !== Math.round(sheetWidthMm) ||
+      Math.round(template.heightMm) !== Math.round(sheetHeightMm));
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-md animate-fadeIn">
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-6xl h-[94vh] flex flex-col shadow-2xl overflow-hidden transition-colors">
-        {/* Header */}
-        <div className="px-6 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950/70">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-brand-500/10 border border-brand-500/20 flex items-center justify-center text-brand-600 dark:text-brand-400">
-              <Printer className="w-5 h-5" />
+        {/* Compact Header */}
+        <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950/70">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-brand-500/10 border border-brand-500/20 flex items-center justify-center text-brand-600 dark:text-brand-400">
+              <Printer className="w-4 h-4" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">معاينة التوزيع وإعدادات الطباعة والكميات</h2>
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-200 dark:border-emerald-500/30">
-                  {expandedProducts.length} ملصق إجمالي
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                التحكم في عدد نسخ كل استيكر وحساب توزيع الشبكة الدقيق على الورق
-              </p>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">معاينة والطباعة</h2>
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-200 dark:border-emerald-500/30 font-mono">
+                {expandedProducts.length} ملصق • {totalPages} صفحة
+              </span>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {printHistory.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowHistoryPanel((prev) => !prev)}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${
+                  showHistoryPanel
+                    ? 'bg-brand-600 text-white border-brand-500'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-brand-400'
+                }`}
+                title="سجل دفعات الطباعة الأخيرة"
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>السجل ({printHistory.length})</span>
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
-        {/* Quick Printer Type & 60×40 mm Paper Preset Bar */}
-        <div className="px-4 sm:px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-brand-50/40 dark:bg-slate-900/80 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <span className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">
-              نوع الطابعة والورق:
-            </span>
+        {/* Collapsible Print History Drawer */}
+        {showHistoryPanel && (
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-100/90 dark:bg-slate-950/90 space-y-2 animate-fadeIn">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5 text-brand-500" />
+                <span>آخر دفعات الطباعة ({printHistory.length})</span>
+              </span>
+              <div className="flex items-center gap-2">
+                {printHistory.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearPrintHistoryStorage();
+                      setPrintHistory([]);
+                      setShowHistoryPanel(false);
+                    }}
+                    className="text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>مسح السجل</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowHistoryPanel(false)}
+                  className="text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-white font-bold"
+                >
+                  إغلاق ✕
+                </button>
+              </div>
+            </div>
+            <div className="max-h-44 overflow-y-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+              {printHistory.map((entry) => {
+                const dt = new Date(entry.timestamp);
+                const timeStr = isNaN(dt.getTime())
+                  ? ''
+                  : dt.toLocaleString('ar-SA', {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    });
+                return (
+                  <div
+                    key={entry.id}
+                    className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 dark:text-white truncate">
+                        {entry.templateName} • {entry.totalLabels} ملصق
+                      </div>
+                      <div className="text-[10px] text-slate-400 truncate">
+                        {timeStr} • {entry.sizeLabel} ({entry.method.toUpperCase()})
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRestoreHistoryBatch(entry)}
+                      className="px-2.5 py-1 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-[10px] font-bold whitespace-nowrap flex-shrink-0"
+                    >
+                      استرجاع
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
+        {/* Single-Row Paper Type & Direct Printer Bar */}
+        <div className="px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/80 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={apply60x40LabelPrinterPreset}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all ${
                 pageConfig.pageSize === 'Label_60x40' && isSingleLabelMode
-                  ? 'bg-brand-600 text-white border-brand-500 shadow-md shadow-brand-600/25'
+                  ? 'bg-brand-600 text-white border-brand-500 shadow-sm'
                   : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-brand-400'
               }`}
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>طابعة ملصقات / باركود (ورق 60 × 40 مم)</span>
+              <span>رول ملصقات (60×40)</span>
             </button>
 
             <button
               type="button"
               onClick={apply60x40OnA4SheetPreset}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all ${
                 pageConfig.pageSize === 'A4' &&
                 !isSingleLabelMode &&
                 gridConfig.tagWidthMm === 60 &&
                 gridConfig.tagHeightMm === 40
-                  ? 'bg-brand-600 text-white border-brand-500 shadow-md shadow-brand-600/25'
+                  ? 'bg-brand-600 text-white border-brand-500 shadow-sm'
                   : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-brand-400'
               }`}
             >
               <Layers className="w-3.5 h-3.5" />
-              <span>ورق A4 مقسم بطاقات (60 × 40 مم)</span>
+              <span>A4 مقسم (60×40)</span>
             </button>
 
             <button
               type="button"
               onClick={() => handlePageSizeChange('A4')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all ${
                 pageConfig.pageSize === 'A4' &&
                 !isSingleLabelMode &&
                 (gridConfig.tagWidthMm !== 60 || gridConfig.tagHeightMm !== 40 || (template.widthMm === 60 && template.heightMm === 40))
@@ -893,29 +1220,44 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700 hover:border-slate-400'
               }`}
             >
-              <span>ورق A4 حسب مقاس القالب ({template.widthMm}×{template.heightMm})</span>
+              <span>ورق A4 ({template.widthMm}×{template.heightMm})</span>
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {isSingleLabelMode && (
-              <div className="flex items-center gap-1.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1">
-                <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-                  الطابعة المباشرة:
+          {isSingleLabelMode && (
+            <div className="flex items-center gap-1.5">
+              {bridgeStatus.source === 'agent' ? (
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold"
+                  title="برنامج الطباعة المساعد يعمل في الخلفية على 127.0.0.1:18421"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">متصل ✓</span>
                 </span>
+              ) : (
+                <a
+                  href={agentZipUrl}
+                  download="PriceTagPrintAgent.zip"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold shadow-sm transition-all"
+                  title="تحميل برنامج الطباعة الصامت لويندوز"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>تحميل برنامج الطباعة</span>
+                </a>
+              )}
+
+              <div className="flex items-center gap-1 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1">
                 <select
                   value={pageConfig.printerName || selectedPrinterObj?.name || ''}
-                  onChange={(e) =>
-                    setPageConfig((prev) => ({ ...prev, printerName: e.target.value }))
-                  }
-                  className="bg-transparent text-[11px] font-bold text-slate-800 dark:text-slate-100 focus:outline-none max-w-[200px]"
+                  onChange={(e) => handleSelectPrinterName(e.target.value)}
+                  className="bg-transparent text-[11px] font-bold text-slate-800 dark:text-slate-100 focus:outline-none max-w-[190px]"
                 >
                   {localPrinters.length === 0 ? (
-                    <option value="">جاري البحث / غير متاح</option>
+                    <option value="">غير متصل — شغّل برنامج الطباعة</option>
                   ) : (
                     localPrinters.map((p) => (
                       <option key={p.name} value={p.name} className="bg-white dark:bg-slate-900">
-                        {p.isZpl ? '🏷️ ' : '🖨️ '}
+                        {p.isLabel || p.isZpl ? '🏷️ ' : '🖨️ '}
                         {p.name}
                       </option>
                     ))
@@ -926,170 +1268,156 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   onClick={refreshPrinters}
                   disabled={loadingPrinters}
                   className="p-0.5 text-slate-500 hover:text-brand-600 dark:hover:text-brand-400 transition-colors"
-                  title="تحديث قائمة الطابعات المثبتة"
+                  title="تحديث قائمة الطابعات"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loadingPrinters ? 'animate-spin' : ''}`} />
                 </button>
               </div>
-            )}
 
-            {isSingleLabelMode && (
-              <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-[11px] font-bold text-slate-800 dark:text-slate-200 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={Boolean(pageConfig.thermalMonochrome)}
-                  onChange={(e) =>
-                    setPageConfig((prev) => ({ ...prev, thermalMonochrome: e.target.checked }))
-                  }
-                  className="rounded border-slate-300 text-brand-600 focus:ring-0"
-                />
-                <span>طباعة حرارية أبيض وأسود حاد</span>
-              </label>
-            )}
-
-            {isSingleLabelMode && (
               <button
                 type="button"
                 onClick={() =>
                   setPageConfig((prev) => ({
                     ...prev,
-                    printRotation: ((((prev.printRotation || 0) + 90) % 360) as 0 | 90 | 180 | 270),
+                    printDpi: prev.printDpi === 300 ? 203 : 300,
+                    thermalDpiExplicit: true,
                   }))
                 }
-                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all ${
-                  pageConfig.printRotation
-                    ? 'bg-amber-500 border-amber-400 text-slate-950'
-                    : 'bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                title="دقة رأس الطابعة الحرارية (BIXOLON / Xprinter / Zebra تعمل بدقة 203 DPI)"
+                className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold border transition-all ${
+                  pageConfig.printDpi === 300
+                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300'
+                    : 'bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-amber-400'
                 }`}
-                title="إذا خرج الملصق مقلوباً أو بالعرض على الطابعة، اضغط لتدوير اتجاه الطباعة 90 درجة"
               >
-                <RefreshCw className="w-3 h-3" />
-                <span>تدوير الطباعة: {pageConfig.printRotation || 0}°</span>
+                {pageConfig.printDpi === 300 ? '300 DPI ⚠' : '203 DPI ✓'}
               </button>
-            )}
-
-            {isSingleLabelMode &&
-              onUpdateTemplate &&
-              (Math.round(template.widthMm) !== Math.round(sheetWidthMm) ||
-                Math.round(template.heightMm) !== Math.round(sheetHeightMm)) && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateTemplate(rescaleTemplateToSize(template, sheetWidthMm, sheetHeightMm))
-                  }
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold shadow-sm transition-all"
-                  title="تحجيم القالب وعناصره لتطابق مقاس الملصق بدون تمدد"
-                >
-                  <Maximize2 className="w-3 h-3" />
-                  <span>ملاءمة التصميم لـ {sheetWidthMm}×{sheetHeightMm} مم</span>
-                </button>
-              )}
-          </div>
+            </div>
+          )}
         </div>
 
         {/* Content Body: Sidebar Settings + Interactive Sheet Preview */}
         <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
-          {/* Settings Sidebar */}
-          <div className="w-full lg:w-96 border-l border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 flex flex-col overflow-hidden">
+          {/* Clean Settings Sidebar */}
+          <div className="w-full lg:w-80 xl:w-96 border-l border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 flex flex-col overflow-hidden">
             {/* Sidebar Tabs */}
             <div className="flex items-center border-b border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 p-1.5 gap-1 select-none">
               <button
                 onClick={() => setActiveTab('quantities')}
-                className={`flex-1 flex items-center justify-center gap-2 py-2 rounded-xl text-xs font-bold transition-all ${
+                className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
                   activeTab === 'quantities'
-                    ? 'bg-brand-600 text-white shadow-md shadow-brand-600/30'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-900'
+                    ? 'bg-brand-600 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <Hash className="w-3.5 h-3.5" />
-                <span>الكميات والأصناف ({expandedProducts.length})</span>
+                <span>الأصناف والكميات ({expandedProducts.length})</span>
               </button>
               <button
                 onClick={() => setActiveTab('layout')}
-                className={`flex-1 flex items-center justify-center gap-2 py-2 rounded-xl text-xs font-bold transition-all ${
+                className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
                   activeTab === 'layout'
-                    ? 'bg-brand-600 text-white shadow-md shadow-brand-600/30'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-900'
+                    ? 'bg-brand-600 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <Settings className="w-3.5 h-3.5" />
-                <span>إعدادات الورقة والتوزيع</span>
+                <span>إعدادات الطباعة</span>
               </button>
-            </div>
-
-            {/* Optional Old Price Print Toggle */}
-            <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 flex items-center justify-between gap-2">
-              <label className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer select-none flex-1">
-                <input
-                  type="checkbox"
-                  checked={includeOldPrice}
-                  onChange={(e) => handleToggleOldPrice(e.target.checked)}
-                  className="rounded border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-brand-600 focus:ring-0"
-                />
-                <span>طباعة السعر قبل الخصم</span>
-              </label>
-              <span
-                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                  includeOldPrice
-                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                    : 'bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                {includeOldPrice ? 'مفعّل' : 'مخفي'}
-              </span>
             </div>
 
             {/* Tab 1: Quantities & Sticker Counts */}
             {activeTab === 'quantities' && (
-              <div className="flex-1 flex flex-col p-4 overflow-hidden space-y-4">
-                {/* Summary Banner */}
-                <div className="p-3.5 rounded-xl bg-gradient-to-br from-emerald-50 dark:from-emerald-950/40 to-slate-100 dark:to-slate-900/60 border border-emerald-200 dark:border-emerald-800/40 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-emerald-800 dark:text-emerald-300 font-bold flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />
-                      إجمالي أمر الطباعة
-                    </span>
-                    <span className="text-xs px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-mono font-bold">
-                      {expandedProducts.length} ملصق
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-emerald-200 dark:border-emerald-800/30 text-xs">
-                    <div>
-                      <span className="text-slate-500 dark:text-slate-400 block text-[11px]">الأصناف المختارة:</span>
-                      <span className="font-bold text-slate-900 dark:text-white text-sm">
-                        {activeProductsCount} <span className="text-slate-400 dark:text-slate-500 font-normal text-xs">من {products.length}</span>
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 dark:text-slate-400 block text-[11px]">عدد الصفحات:</span>
-                      <span className="font-bold text-emerald-600 dark:text-emerald-400 text-sm">{totalPages} صفحة</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Mode Selector */}
-                <div className="space-y-2">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">طريقة تحديد عدد النسخ</label>
-                  <div className="grid grid-cols-2 gap-2 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
+              <div className="flex-1 flex flex-col p-3 overflow-hidden space-y-2.5">
+                {/* Print Source Switcher (All / Print Queue / Updated Prices) */}
+                <div className="space-y-1">
+                  <div className="grid grid-cols-3 gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800 text-[11px] font-bold">
                     <button
-                      onClick={() => setQuantityMode('custom')}
-                      className={`py-1.5 text-xs font-semibold rounded-lg transition-colors ${
-                        quantityMode === 'custom'
-                          ? 'bg-white dark:bg-slate-800 text-brand-600 dark:text-brand-300 shadow-sm border border-slate-200 dark:border-slate-700'
-                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      type="button"
+                      onClick={() => handleSwitchSource('all')}
+                      className={`py-1 rounded-lg transition-colors ${
+                        sourceFilter === 'all'
+                          ? 'bg-white dark:bg-slate-800 text-brand-600 dark:text-brand-300 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      تخصيص لكل صنف
+                      الكل ({products.length})
                     </button>
                     <button
-                      onClick={() => setQuantityMode('uniform')}
-                      className={`py-1.5 text-xs font-semibold rounded-lg transition-colors ${
-                        quantityMode === 'uniform'
-                          ? 'bg-white dark:bg-slate-800 text-brand-600 dark:text-brand-300 shadow-sm border border-slate-200 dark:border-slate-700'
-                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      type="button"
+                      onClick={() => handleSwitchSource('queue')}
+                      className={`py-1 rounded-lg transition-colors ${
+                        sourceFilter === 'queue'
+                          ? 'bg-amber-500 text-slate-950 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      كمية موحدة للكل
+                      السلة ({queueProductsCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchSource('updated')}
+                      className={`py-1 rounded-lg transition-colors ${
+                        sourceFilter === 'updated'
+                          ? 'bg-rose-600 text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      المحدّث ({updatedProductsCount})
+                    </button>
+                  </div>
+
+                  {sourceFilter === 'queue' && (
+                    <div className="flex items-center justify-between px-1 text-[10px] text-slate-600 dark:text-slate-400">
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={clearQueueAfterPrint}
+                          onChange={(e) => setClearQueueAfterPrint(e.target.checked)}
+                          className="rounded border-slate-300 text-amber-600 focus:ring-0"
+                        />
+                        <span>تفريغ تلقائي بعد الطباعة</span>
+                      </label>
+                      {queueProductsCount > 0 && onClearPrintQueue && (
+                        <button
+                          type="button"
+                          onClick={onClearPrintQueue}
+                          className="text-rose-500 hover:underline font-bold"
+                        >
+                          تفريغ السلة
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Compact Summary + Mode Row */}
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px]">
+                  <span className="font-bold text-emerald-600 dark:text-emerald-400 font-mono">
+                    {activeProductsCount}/{sourceProducts.length} صنف ({expandedProducts.length} ملصق)
+                  </span>
+                  <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-950 p-0.5 rounded-lg border border-slate-200 dark:border-slate-800 font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setQuantityMode('custom')}
+                      className={`px-2 py-0.5 rounded text-[10px] transition-colors ${
+                        quantityMode === 'custom'
+                          ? 'bg-brand-600 text-white'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      تخصيص
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuantityMode('uniform')}
+                      className={`px-2 py-0.5 rounded text-[10px] transition-colors ${
+                        quantityMode === 'uniform'
+                          ? 'bg-brand-600 text-white'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      موحدة
                     </button>
                   </div>
                 </div>
@@ -1233,7 +1561,11 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                                   </h4>
                                 </div>
                                 <div className="flex items-center gap-2 mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-                                  {price && <span className="text-emerald-600 dark:text-emerald-400 font-bold">{price} ر.س</span>}
+                                  {price && (
+                                    <span className="text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-0.5">
+                                      {price} <SaudiRiyalIcon />
+                                    </span>
+                                  )}
                                   {barcode && <span className="font-mono text-slate-400 dark:text-slate-500 truncate max-w-[120px]">{barcode}</span>}
                                 </div>
                               </div>
@@ -1299,7 +1631,17 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
             {/* Tab 2: Layout & Paper Settings */}
             {activeTab === 'layout' && (
-              <div className="flex-1 p-4 overflow-y-auto space-y-5 select-none">
+              <div className="flex-1 p-4 overflow-y-auto space-y-4 select-none">
+                <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 cursor-pointer text-xs font-bold text-slate-700 dark:text-slate-200">
+                  <span>طباعة السعر قبل الخصم</span>
+                  <input
+                    type="checkbox"
+                    checked={includeOldPrice}
+                    onChange={(e) => handleToggleOldPrice(e.target.checked)}
+                    className="rounded border-slate-300 dark:border-slate-700 text-brand-600 focus:ring-0"
+                  />
+                </label>
+
                 {/* Printer Type Selector */}
                 <div className="space-y-2">
                   <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
@@ -1502,11 +1844,42 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       </span>
                     </div>
 
+                    {/* Windows Silent Print Agent Status & 1-Click Installer */}
+                    {bridgeStatus.source === 'none' ? (
+                      <div className="p-2.5 rounded-lg bg-white dark:bg-slate-950 border border-amber-300 dark:border-amber-700/70 space-y-2">
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                          <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                          <span>برنامج الطباعة المساعد غير متصل على هذا الجهاز</span>
+                        </div>
+                        <p className="text-[10px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                          لتعمل الطباعة المباشرة فوراً من الموقع (محلياً أو أونلاين) بدون تنزيل ملفات ZPL في كل مرة، نزّل البرنامج وشغّله بنقرتين مرة واحدة فقط — يعمل بصمت تام في الخلفية مع ويندوز.
+                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <a
+                            href={agentZipUrl}
+                            download="PriceTagPrintAgent.zip"
+                            className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold transition-colors"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>تحميل برنامج الطباعة (ويندوز)</span>
+                          </a>
+                          <button
+                            type="button"
+                            onClick={refreshPrinters}
+                            disabled={loadingPrinters}
+                            className="py-1.5 px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200"
+                          >
+                            تحديث
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+
                     {/* Installed Printer & Darkness Controls */}
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between">
                         <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                          طابعة الملصقات المثبتة (Direct ZPL):
+                          طابعة الملصقات المثبتة (Direct RAW):
                         </span>
                         <button
                           type="button"
@@ -1530,12 +1903,45 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                         ) : (
                           localPrinters.map((p) => (
                             <option key={p.name} value={p.name}>
-                              {p.isZpl ? '🏷️ [ZPL] ' : '🖨️ '}
+                              {p.protocol === 'tspl'
+                                ? '🏷️ [TSPL] '
+                                : p.isZpl
+                                  ? '🏷️ [ZPL] '
+                                  : '🖨️ '}
                               {p.name} ({p.portName})
                             </option>
                           ))
                         )}
                       </select>
+                    </div>
+
+                    {/* Label Printer Command Language (ZPL II vs TSPL) */}
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block">
+                        لغة أوامر الطابعة:
+                      </span>
+                      <div className="grid grid-cols-3 gap-1">
+                        {([
+                          { id: 'auto', label: 'تلقائي' },
+                          { id: 'zpl', label: 'ZPL (BIXOLON/Zebra)' },
+                          { id: 'tspl', label: 'TSPL (Xprinter/TSC)' },
+                        ] as const).map((lang) => (
+                          <button
+                            key={lang.id}
+                            type="button"
+                            onClick={() =>
+                              setPageConfig((prev) => ({ ...prev, labelLanguage: lang.id }))
+                            }
+                            className={`py-1.5 px-1 rounded-lg text-[10px] font-bold border transition-all ${
+                              (pageConfig.labelLanguage || 'auto') === lang.id
+                                ? 'bg-amber-600 text-white border-amber-500'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                            }`}
+                          >
+                            {lang.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
 
                     <div className="space-y-1">
@@ -1570,18 +1976,30 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       <div className="grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setPageConfig((prev) => ({ ...prev, printDpi: 203 }))}
+                          onClick={() =>
+                            setPageConfig((prev) => ({
+                              ...prev,
+                              printDpi: 203,
+                              thermalDpiExplicit: true,
+                            }))
+                          }
                           className={`py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
                             (pageConfig.printDpi || 203) === 203
                               ? 'bg-amber-600 text-white border-amber-500'
                               : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
                           }`}
                         >
-                          203 DPI (Xprinter / Zebra)
+                          203 DPI (BIXOLON / Xprinter / Zebra)
                         </button>
                         <button
                           type="button"
-                          onClick={() => setPageConfig((prev) => ({ ...prev, printDpi: 300 }))}
+                          onClick={() =>
+                            setPageConfig((prev) => ({
+                              ...prev,
+                              printDpi: 300,
+                              thermalDpiExplicit: true,
+                            }))
+                          }
                           className={`py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
                             pageConfig.printDpi === 300
                               ? 'bg-amber-600 text-white border-amber-500'
@@ -1817,32 +2235,54 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           {/* Interactive Sheet Preview Area */}
           <div className="flex-1 bg-slate-100 dark:bg-slate-950 flex flex-col items-center justify-between p-6 overflow-auto transition-colors">
             {/* Page Navigator & Stats Header */}
-            <div className="flex items-center justify-between w-full max-w-lg mb-4">
-              <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-                <span>توزيع الصفحة:</span>
-                <span className="font-bold text-slate-800 dark:text-slate-200">
-                  {calculatedGrid.columns} × {calculatedGrid.rows} ({calculatedGrid.tagsPerPage} بطاقة/صفحة)
-                </span>
-              </div>
+            <div className="w-full max-w-lg space-y-2 mb-4">
+              {hasLabelSizeMismatch && onUpdateTemplate && (
+                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 text-amber-900 dark:text-amber-200 font-bold">
+                    <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0" />
+                    <span>
+                      مقاس القالب ({template.widthMm}×{template.heightMm} مم) يختلف عن مقاس الرول ({sheetWidthMm}×{sheetHeightMm} مم)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateTemplate(rescaleTemplateToSize(template, sheetWidthMm, sheetHeightMm))
+                    }
+                    className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] shadow-sm transition-colors"
+                  >
+                    ملاءمة القالب لـ {sheetWidthMm}×{sheetHeightMm} مم تلقائياً
+                  </button>
+                </div>
+              )}
 
-              <div className="flex items-center gap-3 bg-white/90 dark:bg-slate-900/90 backdrop-blur px-4 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
-                <button
-                  onClick={() => setCurrentPageIndex((prev) => Math.max(0, prev - 1))}
-                  disabled={currentPageIndex === 0}
-                  className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30 transition-colors"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 font-mono">
-                  صفحة {currentPageIndex + 1} من {totalPages}
-                </span>
-                <button
-                  onClick={() => setCurrentPageIndex((prev) => Math.min(totalPages - 1, prev + 1))}
-                  disabled={currentPageIndex >= totalPages - 1}
-                  className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30 transition-colors"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                  <span>توزيع الصفحة:</span>
+                  <span className="font-bold text-slate-800 dark:text-slate-200">
+                    {calculatedGrid.columns} × {calculatedGrid.rows} ({calculatedGrid.tagsPerPage} بطاقة/صفحة)
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-3 bg-white/90 dark:bg-slate-900/90 backdrop-blur px-4 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
+                  <button
+                    onClick={() => setCurrentPageIndex((prev) => Math.max(0, prev - 1))}
+                    disabled={currentPageIndex === 0}
+                    className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30 transition-colors"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 font-mono">
+                    صفحة {currentPageIndex + 1} من {totalPages}
+                  </span>
+                  <button
+                    onClick={() => setCurrentPageIndex((prev) => Math.min(totalPages - 1, prev + 1))}
+                    disabled={currentPageIndex >= totalPages - 1}
+                    className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30 transition-colors"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1919,10 +2359,12 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               )}
             </div>
 
-            {/* Print Scale Advice */}
-            <p className="text-[11px] text-slate-500 text-center mt-3">
-              💡 نصيحة الطباعة: تأكد من ضبط مقاس الصفحة في إعدادات الطابعة على <span className="text-slate-800 dark:text-slate-300 font-bold">100% (Actual Size)</span> لضمان دقة الأبعاد بالمليمتر.
-            </p>
+            {/* Print Scale Advice (shown only for multi-tag A4 sheet printing) */}
+            {!isSingleLabelMode && (
+              <p className="text-[11px] text-slate-500 text-center mt-2">
+                💡 اضبط مقياس الطباعة على <span className="text-slate-800 dark:text-slate-300 font-bold">100% (Actual Size)</span> لضمان دقة المقاس بالمليمتر.
+              </p>
+            )}
           </div>
         </div>
 
@@ -1946,77 +2388,139 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           </div>
         )}
 
-        {/* Modal Footer: Action Buttons (Direct ZPL, PDF, Word, Browser Print) */}
-        <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/80 flex flex-wrap items-center justify-between gap-4">
+        {/* Clean Modal Footer: Primary Actions + Secondary Export Popover */}
+        <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/80 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             {exporting && (
               <div className="flex items-center gap-2 text-xs font-semibold text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/60 px-3 py-1.5 rounded-lg border border-brand-200 dark:border-brand-800/50">
                 <div className="w-4 h-4 border-2 border-brand-600 dark:border-brand-400 border-t-transparent rounded-full animate-spin" />
                 <span>
                   {exportType === 'zpl'
-                    ? `جاري إرسال أوامر ZPL للطابعة (${progress.current} / ${progress.total})...`
-                    : `جاري التصدير بدقة ${pageConfig.printDpi || 300} DPI (${progress.current} / ${progress.total})...`}
+                    ? `جاري الإرسال للطابعة (${progress.current} / ${progress.total})...`
+                    : `جاري التصدير (${progress.current} / ${progress.total})...`}
                 </span>
               </div>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {isSingleLabelMode && (
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Secondary Exports Menu */}
+            <div className="relative" ref={exportMenuRef}>
               <button
-                onClick={handleDirectZplPrint}
-                disabled={exporting || expandedProducts.length === 0 || !selectedPrinterObj}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/30 hover:scale-[1.02] active:scale-[0.98] transition-all disabled:opacity-50"
-                title="إرسال مباشر لأوامر ZPL إلى الطابعة بدون حوار المتصفح"
-              >
-                <Printer className="w-4 h-4" />
-                <span>
-                  طباعة مباشرة على الطابعة ({pageConfig.printerName || selectedPrinterObj?.name || 'ZPL'})
-                </span>
-              </button>
-            )}
-
-            {isSingleLabelMode && (
-              <button
-                onClick={handleDownloadZpl}
+                type="button"
+                onClick={() => setExportMenuOpen((prev) => !prev)}
                 disabled={exporting || expandedProducts.length === 0}
-                className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/70 border border-amber-200 dark:border-amber-700/60 text-amber-800 dark:text-amber-300 text-xs font-bold transition-all disabled:opacity-50"
-                title="تنزيل أوامر الطابعة كملف .zpl"
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors disabled:opacity-50"
               >
-                <FileDown className="w-4 h-4" />
-                <span>ملف ZPL</span>
+                <FileDown className="w-4 h-4 text-brand-500" />
+                <span>تصدير وخيارات أخرى</span>
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${exportMenuOpen ? '' : 'rotate-180'}`} />
               </button>
+
+              {exportMenuOpen && (
+                <div className="absolute bottom-full left-0 mb-2 w-52 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl py-1.5 z-50 text-right animate-fadeIn">
+                  {isSingleLabelMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        handleExportPdf();
+                      }}
+                      className="w-full flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <FileDown className="w-4 h-4 text-brand-500" />
+                      <span>تحميل PDF ({expandedProducts.length} ملصق)</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleExportDocx();
+                    }}
+                    className="w-full flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <FileType className="w-4 h-4 text-blue-500" />
+                    <span>تصدير Word (.docx)</span>
+                  </button>
+
+                  {isSingleLabelMode && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExportMenuOpen(false);
+                          handleDownloadZpl();
+                        }}
+                        className="w-full flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <FileDown className="w-4 h-4 text-amber-500" />
+                        <span>تحميل ملف ZPL (.zpl)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExportMenuOpen(false);
+                          handleBrowserPrint();
+                        }}
+                        className="w-full flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <Printer className="w-4 h-4 text-slate-500" />
+                        <span>طباعة عبر المتصفح</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {isSingleLabelMode ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleTestSingleLabelPrint}
+                  disabled={exporting || !selectedPrinterObj}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-50 dark:bg-teal-950/60 hover:bg-teal-100 dark:hover:bg-teal-900/70 border border-teal-200 dark:border-teal-700/60 text-teal-800 dark:text-teal-300 text-xs font-bold transition-all disabled:opacity-50"
+                  title="طباعة ملصق واحد فقط للتجربة وضبط المحاذاة قبل طباعة كامل الدفعة"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>تجربة 1 ملصق</span>
+                </button>
+
+                <button
+                  onClick={handleDirectZplPrint}
+                  disabled={exporting || expandedProducts.length === 0 || !selectedPrinterObj}
+                  className="flex items-center gap-2 px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/30 hover:scale-[1.02] active:scale-[0.98] transition-all disabled:opacity-50"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>
+                    طباعة مباشرة ({expandedProducts.length})
+                  </span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  onClick={handleBrowserPrint}
+                  disabled={exporting || expandedProducts.length === 0}
+                  className="flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold transition-all disabled:opacity-50"
+                >
+                  <Printer className="w-4 h-4 text-slate-600 dark:text-slate-300" />
+                  <span>طباعة مباشرة</span>
+                </button>
+
+                <button
+                  onClick={handleExportPdf}
+                  disabled={exporting || expandedProducts.length === 0}
+                  className="flex items-center gap-2 px-5 py-2 rounded-xl bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 text-white text-xs font-bold shadow-lg shadow-brand-600/30 hover:scale-[1.02] active:scale-[0.98] transition-all disabled:opacity-50"
+                >
+                  <FileDown className="w-4 h-4" />
+                  <span>تحميل PDF ({expandedProducts.length} ملصق)</span>
+                </button>
+              </>
             )}
-
-            {/* Word .docx Export */}
-            <button
-              onClick={handleExportDocx}
-              disabled={exporting || expandedProducts.length === 0}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/70 border border-blue-200 dark:border-blue-700/60 text-blue-700 dark:text-blue-300 text-xs font-bold transition-all disabled:opacity-50"
-            >
-              <FileType className="w-4 h-4 text-blue-500 dark:text-blue-400" />
-              <span>تصدير Word (.docx)</span>
-            </button>
-
-            {/* Direct Browser Print */}
-            <button
-              onClick={handleBrowserPrint}
-              disabled={exporting || expandedProducts.length === 0}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold transition-all disabled:opacity-50"
-            >
-              <Printer className="w-4 h-4 text-slate-600 dark:text-slate-300" />
-              <span>{isSingleLabelMode ? 'طباعة عبر المتصفح' : `طباعة مباشرة (${expandedProducts.length} ملصق)`}</span>
-            </button>
-
-            {/* High-Res PDF Export */}
-            <button
-              onClick={handleExportPdf}
-              disabled={exporting || expandedProducts.length === 0}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 text-white text-xs font-bold shadow-lg shadow-brand-600/30 hover:scale-[1.02] active:scale-[0.98] transition-all disabled:opacity-50"
-            >
-              <FileDown className="w-4 h-4" />
-              <span>تحميل PDF ({expandedProducts.length} ملصق)</span>
-            </button>
           </div>
         </div>
       </div>

@@ -1,4 +1,4 @@
-import { TagTemplate, TagElement, ProductItem, FieldMapping } from '../types';
+import { TagTemplate, TagElement, ProductItem, FieldMapping, StoreProfile } from '../types';
 import { SUPERMARKET_LOGO } from '../data/supermarketLogo';
 
 const LOGO_PLACEHOLDER = '__SUPERMARKET_LOGO__';
@@ -98,18 +98,27 @@ function openDB(): Promise<IDBDatabase> {
   });
 }
 
-export async function idbSet<T>(key: string, val: T): Promise<void> {
-  try {
-    const db = await openDB();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(val, key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+const idbWriteQueues = new Map<string, Promise<void>>();
+
+export function idbSet<T>(key: string, val: T): Promise<void> {
+  const prev = idbWriteQueues.get(key) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(async () => {
+      try {
+        const db = await openDB();
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).put(val, key);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch (e) {
+        // Ignore IDB errors silently
+      }
     });
-  } catch (e) {
-    // Ignore IDB errors silently
-  }
+  idbWriteQueues.set(key, next);
+  return next;
 }
 
 export async function idbGet<T>(key: string): Promise<T | undefined> {
@@ -140,20 +149,8 @@ export function safeSetItem(key: string, value: string): boolean {
       localStorage.setItem(key, value);
       return true;
     } catch (err2) {
-      // Step 2: If still exceeding quota, free non-essential cached keys
-      try {
-        if (key !== 'pricetag_template') {
-          localStorage.removeItem('pricetag_template');
-        }
-        if (key === 'pricetag_products') {
-          localStorage.removeItem('pricetag_saved_custom_templates');
-        }
-        localStorage.setItem(key, value);
-        return true;
-      } catch (err3) {
-        console.warn(`[Storage] Quota exceeded for key "${key}". Data is safely stored in IndexedDB.`);
-        return false;
-      }
+      console.warn(`[Storage] Quota exceeded for key "${key}". Data is stored in IndexedDB.`);
+      return false;
     }
   }
 }
@@ -188,27 +185,103 @@ export function saveTemplateToStorage(template: TagTemplate): void {
   safeSetItem('pricetag_template', JSON.stringify(compacted));
 }
 
+export interface ProductsStorageMeta {
+  count: number;
+  truncated: boolean;
+}
+
+const PRODUCTS_META_KEY = 'pricetag_products_meta';
+
+/**
+ * Guarantee every ProductItem has a strictly unique non-empty `id` so React list keys,
+ * queue maps, edits, and single-item deletions never collide or affect other items.
+ */
+export function ensureUniqueProductIds(items: ProductItem[]): {
+  items: ProductItem[];
+  changed: boolean;
+} {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { items: [], changed: false };
+  }
+  const seen = new Set<string>();
+  let changed = false;
+  let seq = 1;
+
+  const fixed = items.map((item, idx) => {
+    const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+    if (rawId && !seen.has(rawId)) {
+      seen.add(rawId);
+      return item;
+    }
+    changed = true;
+    let candidate = rawId ? `${rawId}_u${seq}` : `item_u${idx + 1}`;
+    while (seen.has(candidate)) {
+      seq++;
+      candidate = rawId ? `${rawId}_u${seq}` : `item_u${idx + 1}_${seq}`;
+    }
+    seen.add(candidate);
+    return { ...item, id: candidate };
+  });
+
+  return { items: changed ? fixed : items, changed };
+}
+
+export function loadProductsMeta(): ProductsStorageMeta | null {
+  try {
+    const raw = safeGetItem(PRODUCTS_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.count === 'number') {
+      return { count: parsed.count, truncated: Boolean(parsed.truncated) };
+    }
+  } catch (e) {}
+  return null;
+}
+
 export function loadProductsFromStorage(fallback: ProductItem[]): ProductItem[] {
   const saved = safeGetItem('pricetag_products');
-  if (saved) {
+  if (saved !== null) {
     try {
       const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed)) {
+        return ensureUniqueProductIds(parsed).items;
+      }
     } catch (e) {}
   }
-  return fallback;
+  return ensureUniqueProductIds(fallback).items;
 }
 
 export function saveProductsToStorage(products: ProductItem[]): void {
-  // Always persist full list in IndexedDB (supports 50,000+ products easily)
+  // Always persist full list sequentially in IndexedDB (supports 50,000+ products cleanly)
   idbSet('pricetag_products', products);
 
-  const json = JSON.stringify(products);
-  const ok = safeSetItem('pricetag_products', json);
+  const saveMeta = (truncated: boolean) => {
+    safeSetItem(
+      PRODUCTS_META_KEY,
+      JSON.stringify({ count: products.length, truncated } as ProductsStorageMeta)
+    );
+  };
 
-  // If products JSON itself is larger than 5MB localStorage limit, save first 500 items in localStorage for instant boot, full in IndexedDB
-  if (!ok && products.length > 500) {
-    safeSetItem('pricetag_products', JSON.stringify(products.slice(0, 500)));
+  // Avoid triggering 5MB localStorage QuotaExceededError for large catalogs (store fast boot slice + full IDB)
+  if (products.length > 800) {
+    safeSetItem('pricetag_products', JSON.stringify(products.slice(0, 250)));
+    saveMeta(true);
+    return;
+  }
+
+  const json = JSON.stringify(products);
+  if (json.length > 2_500_000) {
+    safeSetItem('pricetag_products', JSON.stringify(products.slice(0, 250)));
+    saveMeta(true);
+    return;
+  }
+
+  const ok = safeSetItem('pricetag_products', json);
+  if (!ok && products.length > 250) {
+    safeSetItem('pricetag_products', JSON.stringify(products.slice(0, 250)));
+    saveMeta(true);
+  } else {
+    saveMeta(!ok);
   }
 }
 
@@ -274,6 +347,115 @@ export function saveCustomTemplatesToStorage(templates: TagTemplate[]): void {
   const compacted = templates.map(compactTemplate);
   idbSet('pricetag_saved_custom_templates', compacted);
   safeSetItem('pricetag_saved_custom_templates', JSON.stringify(compacted));
+}
+
+export const DEFAULT_STORE_PROFILE: StoreProfile = {
+  storeName: 'متجري',
+  taxNote: 'شامل ضريبة القيمة المضافة 15%',
+  promoText: 'يسري العرض حتى نفاذ الكمية',
+  autoApplyOnTemplateUpload: true,
+};
+
+let cachedStoreProfile: StoreProfile | null = null;
+
+export function loadStoreProfileFromStorage(): StoreProfile {
+  const raw = safeGetItem('pricetag_store_profile');
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        const resolved: StoreProfile = {
+          ...DEFAULT_STORE_PROFILE,
+          ...parsed,
+          logoDataUrl:
+            parsed.logoDataUrl === LOGO_PLACEHOLDER ? SUPERMARKET_LOGO : parsed.logoDataUrl,
+        };
+        cachedStoreProfile = resolved;
+        return resolved;
+      }
+    } catch (e) {}
+  }
+  const fallback: StoreProfile = { ...DEFAULT_STORE_PROFILE };
+  cachedStoreProfile = fallback;
+  return fallback;
+}
+
+export function getCachedStoreProfile(): StoreProfile {
+  if (cachedStoreProfile) return cachedStoreProfile;
+  return loadStoreProfileFromStorage();
+}
+
+export function saveStoreProfileToStorage(profile: StoreProfile): void {
+  cachedStoreProfile = { ...DEFAULT_STORE_PROFILE, ...profile };
+  const compacted: StoreProfile = {
+    ...profile,
+    logoDataUrl: profile.logoDataUrl === SUPERMARKET_LOGO ? LOGO_PLACEHOLDER : profile.logoDataUrl,
+  };
+  idbSet('pricetag_store_profile', compacted);
+  safeSetItem('pricetag_store_profile', JSON.stringify(compacted));
+}
+
+const SIZE_TEMPLATE_MAP_KEY = 'pricetag_last_template_by_size';
+
+function getSizeKey(widthMm: number, heightMm: number): string {
+  return `${Math.round(widthMm)}x${Math.round(heightMm)}`;
+}
+
+export function rememberTemplateForSize(template: TagTemplate): void {
+  if (!template?.id || !template.widthMm || !template.heightMm) return;
+  try {
+    const raw = safeGetItem(SIZE_TEMPLATE_MAP_KEY);
+    const map: Record<string, string> = raw ? JSON.parse(raw) : {};
+    map[getSizeKey(template.widthMm, template.heightMm)] = template.id;
+    safeSetItem(SIZE_TEMPLATE_MAP_KEY, JSON.stringify(map));
+  } catch (e) {}
+}
+
+export function getRememberedTemplateForSize(
+  widthMm: number,
+  heightMm: number,
+  presetTemplates: TagTemplate[]
+): TagTemplate | null {
+  try {
+    const raw = safeGetItem(SIZE_TEMPLATE_MAP_KEY);
+    if (!raw) return null;
+    const map: Record<string, string> = JSON.parse(raw);
+    const tplId = map[getSizeKey(widthMm, heightMm)];
+    if (!tplId) return null;
+    const customMatch = loadCustomTemplatesFromStorage().find((t) => t.id === tplId);
+    if (customMatch) return customMatch;
+    const presetMatch = presetTemplates.find((t) => t.id === tplId);
+    if (presetMatch) return presetMatch;
+  } catch (e) {}
+  return null;
+}
+
+export function loadPrintQueueFromStorage(): Record<string, number> {
+  const raw = safeGetItem('pricetag_print_queue');
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const clean: Record<string, number> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          const n = Math.max(0, Math.round(Number(v) || 0));
+          if (n > 0) clean[k] = n;
+        }
+        return clean;
+      }
+    } catch (e) {}
+  }
+  return {};
+}
+
+export function savePrintQueueToStorage(queue: Record<string, number>): void {
+  const clean: Record<string, number> = {};
+  for (const [k, v] of Object.entries(queue)) {
+    const n = Math.max(0, Math.round(Number(v) || 0));
+    if (n > 0) clean[k] = n;
+  }
+  idbSet('pricetag_print_queue', clean);
+  safeSetItem('pricetag_print_queue', JSON.stringify(clean));
 }
 
 /**
@@ -385,6 +567,22 @@ export function createTemplateFromUploadedImage(options: {
   if (includeDynamicFields) {
     const padX = Number((widthMm * 0.08).toFixed(1));
     const contentW = Number((widthMm - padX * 2).toFixed(1));
+    const storeProfile = loadStoreProfileFromStorage();
+
+    if (storeProfile.autoApplyOnTemplateUpload !== false && storeProfile.logoDataUrl) {
+      elements.push({
+        id: `el_store_logo_${Date.now()}`,
+        type: 'image',
+        name: 'شعار المتجر الافتراضي',
+        imageUrl: storeProfile.logoDataUrl,
+        imageFit: 'contain',
+        left: Number((widthMm / 2 - Math.min(widthMm * 0.25, 12)).toFixed(1)),
+        top: Number((heightMm * 0.04).toFixed(1)),
+        width: Number(Math.min(widthMm * 0.5, 24).toFixed(1)),
+        height: Number(Math.min(heightMm * 0.2, 12).toFixed(1)),
+        zIndex: 2,
+      });
+    }
 
     elements.push(
       {
@@ -412,7 +610,7 @@ export function createTemplateFromUploadedImage(options: {
         isDynamic: true,
         fieldName: 'price',
         fallbackValue: '29.95',
-        suffix: ' ر.س',
+        suffix: ' ⃀',
         left: Number((widthMm * 0.15).toFixed(1)),
         top: Number((heightMm * 0.45).toFixed(1)),
         width: Number((widthMm * 0.7).toFixed(1)),
@@ -431,7 +629,7 @@ export function createTemplateFromUploadedImage(options: {
         isDynamic: true,
         fieldName: 'old_price',
         prefix: 'بدلاً من: ',
-        suffix: ' ر.س',
+        suffix: ' ⃀',
         fallbackValue: '39.00',
         left: Number((widthMm * 0.2).toFixed(1)),
         top: Number((heightMm * 0.69).toFixed(1)),
@@ -478,4 +676,98 @@ export function createTemplateFromUploadedImage(options: {
     isLocked: false,
     elements,
   };
+}
+
+export interface PrintHistoryEntry {
+  id: string;
+  timestamp: string;
+  templateName: string;
+  sizeLabel: string;
+  method: 'zpl' | 'tspl' | 'browser' | 'pdf' | 'docx';
+  totalLabels: number;
+  uniqueItems: number;
+  itemNames: string[];
+  quantitiesById: Record<string, number>;
+}
+
+const PRINT_HISTORY_KEY = 'pricetag_print_history';
+
+export function loadPrintHistoryFromStorage(): PrintHistoryEntry[] {
+  const raw = safeGetItem(PRINT_HISTORY_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function appendPrintHistoryEntry(entry: Omit<PrintHistoryEntry, 'id' | 'timestamp'>): PrintHistoryEntry[] {
+  const existing = loadPrintHistoryFromStorage();
+  const nextEntry: PrintHistoryEntry = {
+    ...entry,
+    id: `ph_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+  };
+  const updated = [nextEntry, ...existing].slice(0, 25);
+  safeSetItem(PRINT_HISTORY_KEY, JSON.stringify(updated));
+  return updated;
+}
+
+export function clearPrintHistoryStorage(): void {
+  try {
+    localStorage.removeItem(PRINT_HISTORY_KEY);
+  } catch {}
+}
+
+export interface ThermalCalibrationProfile {
+  labelLanguage?: 'auto' | 'zpl' | 'tspl';
+  thermalDarkness?: number;
+  printDpi?: 203 | 300;
+  thermalDpiExplicit?: boolean;
+  printRotation?: 0 | 90 | 180 | 270;
+  printOffsetXMm?: number;
+  printOffsetYMm?: number;
+}
+
+const PRINTER_PROFILES_KEY = 'pricetag_printer_profiles';
+
+function buildCalibrationKey(printerName: string | undefined, pageSize: string): string {
+  return `${(printerName || 'default').trim().toLowerCase()}__${pageSize}`;
+}
+
+export function loadPrinterCalibrationProfile(
+  printerName: string | undefined,
+  pageSize: string
+): ThermalCalibrationProfile | null {
+  try {
+    const raw = safeGetItem(PRINTER_PROFILES_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, ThermalCalibrationProfile>;
+    return (
+      map[buildCalibrationKey(printerName, pageSize)] ||
+      map[buildCalibrationKey(undefined, pageSize)] ||
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+export function savePrinterCalibrationProfile(
+  printerName: string | undefined,
+  pageSize: string,
+  profile: ThermalCalibrationProfile
+): void {
+  if (!pageSize) return;
+  try {
+    const raw = safeGetItem(PRINTER_PROFILES_KEY);
+    const map: Record<string, ThermalCalibrationProfile> = raw ? JSON.parse(raw) : {};
+    map[buildCalibrationKey(printerName, pageSize)] = profile;
+    if (printerName) {
+      map[buildCalibrationKey(undefined, pageSize)] = profile;
+    }
+    safeSetItem(PRINTER_PROFILES_KEY, JSON.stringify(map));
+  } catch {}
 }

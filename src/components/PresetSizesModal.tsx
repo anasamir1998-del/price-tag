@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
-import { X, Maximize2, Tag, Check } from 'lucide-react';
+import { X, Maximize2, Check, Bookmark } from 'lucide-react';
 import { TagTemplate } from '../types';
 import { PRESET_SIZES } from '../data/presetSizes';
+import { PRESET_TEMPLATES } from '../data/presetTemplates';
+import { getRememberedTemplateForSize } from '../utils/storage';
 
 interface PresetSizesModalProps {
   isOpen: boolean;
   onClose: () => void;
   template: TagTemplate;
   onSelectSize: (widthMm: number, heightMm: number, rescaleElements?: boolean) => void;
+  onSwitchToTemplate?: (template: TagTemplate) => void;
 }
 
 export const PresetSizesModal: React.FC<PresetSizesModalProps> = ({
@@ -15,8 +18,10 @@ export const PresetSizesModal: React.FC<PresetSizesModalProps> = ({
   onClose,
   template,
   onSelectSize,
+  onSwitchToTemplate,
 }) => {
   const [rescaleElements, setRescaleElements] = useState<boolean>(true);
+  const [useRememberedTemplate, setUseRememberedTemplate] = useState<boolean>(true);
 
   if (!isOpen) return null;
 
@@ -42,8 +47,8 @@ export const PresetSizesModal: React.FC<PresetSizesModalProps> = ({
           </button>
         </div>
 
-        {/* Proportional Rescale Option */}
-        <div className="px-6 py-2.5 bg-brand-50/50 dark:bg-brand-950/30 border-b border-slate-200 dark:border-slate-800">
+        {/* Options Bar */}
+        <div className="px-6 py-2.5 bg-brand-50/50 dark:bg-brand-950/30 border-b border-slate-200 dark:border-slate-800 space-y-1.5">
           <label className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -53,18 +58,34 @@ export const PresetSizesModal: React.FC<PresetSizesModalProps> = ({
             />
             <span>تحجيم وملاءمة العناصر والنصوص تلقائياً لتناسب المقاس الجديد</span>
           </label>
+          {onSwitchToTemplate && (
+            <label className="flex items-center gap-2 text-[11px] font-semibold text-amber-800 dark:text-amber-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={useRememberedTemplate}
+                onChange={(e) => setUseRememberedTemplate(e.target.checked)}
+                className="rounded border-slate-300 dark:border-slate-700 text-amber-600 focus:ring-0"
+              />
+              <span>استعادة آخر قالب محفوظ تلقائياً لكل مقاس (إن وُجد)</span>
+            </label>
+          )}
         </div>
 
         {/* Sizes List */}
         <div className="flex-1 overflow-y-auto p-6 space-y-2.5">
           {PRESET_SIZES.map((size, idx) => {
             const isCurrent = template.widthMm === size.widthMm && template.heightMm === size.heightMm;
+            const remembered = getRememberedTemplateForSize(size.widthMm, size.heightMm, PRESET_TEMPLATES);
 
             return (
               <div
                 key={idx}
                 onClick={() => {
-                  onSelectSize(size.widthMm, size.heightMm, rescaleElements);
+                  if (useRememberedTemplate && remembered && onSwitchToTemplate && !isCurrent) {
+                    onSwitchToTemplate(remembered);
+                  } else {
+                    onSelectSize(size.widthMm, size.heightMm, rescaleElements);
+                  }
                   onClose();
                 }}
                 className={`flex items-center justify-between p-3.5 rounded-xl border transition-all cursor-pointer ${
@@ -74,11 +95,17 @@ export const PresetSizesModal: React.FC<PresetSizesModalProps> = ({
                 }`}
               >
                 <div>
-                  <div className="flex items-center gap-2 mb-0.5">
+                  <div className="flex items-center gap-2 mb-0.5 flex-wrap">
                     <span className="text-xs font-bold text-slate-900 dark:text-white">{size.name}</span>
                     <span className="text-[10px] px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-400">
                       {size.category}
                     </span>
+                    {remembered && !isCurrent && (
+                      <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 font-bold">
+                        <Bookmark className="w-2.5 h-2.5" />
+                        آخر قالب: {remembered.name}
+                      </span>
+                    )}
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">{size.description}</p>
                 </div>

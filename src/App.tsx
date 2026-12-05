@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Eye, Plus, Sliders, X } from 'lucide-react';
 import { TagTemplate, TagElement, ProductItem, FieldMapping } from './types';
 import { PRESET_TEMPLATES } from './data/presetTemplates';
@@ -8,9 +8,14 @@ import {
   loadTemplateFromStorage,
   saveTemplateToStorage,
   loadProductsFromStorage,
+  loadProductsMeta,
   saveProductsToStorage,
+  ensureUniqueProductIds,
   loadMappingsFromStorage,
   saveMappingsToStorage,
+  loadPrintQueueFromStorage,
+  savePrintQueueToStorage,
+  rememberTemplateForSize,
   safeGetItem,
   safeSetItem,
   idbGet,
@@ -19,15 +24,18 @@ import { Navbar } from './components/Navbar';
 import { Sidebar } from './components/Editor/Sidebar';
 import { Canvas } from './components/Editor/Canvas';
 import { PropertiesPanel } from './components/Editor/PropertiesPanel';
-import { BulkImportWizardModal } from './components/BulkImport/BulkImportWizardModal';
+import { ImportWizard } from './components/BulkImport/ImportWizard';
 import { PrintPreviewModal } from './components/PrintPreview/PrintPreviewModal';
 import { TemplatesModal } from './components/TemplatesModal';
 import { PresetSizesModal } from './components/PresetSizesModal';
 import { ProductManagerModal } from './components/ProductManagerModal';
 import { QuickPriceEditorModal } from './components/QuickPriceEditorModal';
-import { MobileConnectModal } from './components/MobileConnectModal';
+import { StoreSettingsModal } from './components/StoreSettingsModal';
+import { ScanPrintModal } from './components/ScanPrintModal';
+import { QuickSearchModal } from './components/QuickSearchModal';
 import { DashboardView } from './components/Dashboard/DashboardView';
 import { rescaleTemplateToSize } from './utils/tagRenderer';
+import { RestoreBackupResult } from './utils/backup';
 
 export const App: React.FC = () => {
   // View Mode: 'dashboard' | 'editor'
@@ -56,11 +64,31 @@ export const App: React.FC = () => {
     )
   );
 
+  const productsHydratedRef = useRef<boolean>(false);
+  const productsMutatedBeforeHydrationRef = useRef<boolean>(false);
+  const isInitialProductsMountRef = useRef<boolean>(true);
+  const latestProductsRef = useRef<ProductItem[]>(products);
+  latestProductsRef.current = products;
+
   // Hydrate full products list from IndexedDB if a previous large import exceeded localStorage
   useEffect(() => {
     idbGet<ProductItem[]>('pricetag_products').then((idbProducts) => {
-      if (Array.isArray(idbProducts) && idbProducts.length > products.length) {
-        setProducts(idbProducts);
+      productsHydratedRef.current = true;
+      if (productsMutatedBeforeHydrationRef.current) return;
+
+      const meta = loadProductsMeta();
+      // If localStorage already holds the complete authoritative list (including empty `[]`), never restore old IDB items
+      if (meta && !meta.truncated) return;
+
+      if (
+        Array.isArray(idbProducts) &&
+        (meta?.truncated ? idbProducts.length > 0 : idbProducts.length > latestProductsRef.current.length)
+      ) {
+        const { items, changed } = ensureUniqueProductIds(idbProducts);
+        setProducts(items);
+        if (changed) {
+          saveProductsToStorage(items);
+        }
       }
     });
   }, []);
@@ -68,6 +96,8 @@ export const App: React.FC = () => {
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [sampleProductIndex, setSampleProductIndex] = useState<number>(0);
   const [mobileEditorTab, setMobileEditorTab] = useState<'canvas' | 'elements' | 'properties'>('canvas');
+  const [showElementsPanel, setShowElementsPanel] = useState<boolean>(true);
+  const [showPropertiesPanel, setShowPropertiesPanel] = useState<boolean>(true);
 
   // Modal Open States
   const [isTemplatesOpen, setIsTemplatesOpen] = useState<boolean>(false);
@@ -76,9 +106,15 @@ export const App: React.FC = () => {
   const [isPresetSizesOpen, setIsPresetSizesOpen] = useState<boolean>(false);
   const [isProductManagerOpen, setIsProductManagerOpen] = useState<boolean>(false);
   const [isQuickPriceOpen, setIsQuickPriceOpen] = useState<boolean>(false);
-  const [isMobileConnectOpen, setIsMobileConnectOpen] = useState<boolean>(false);
+  const [isStoreSettingsOpen, setIsStoreSettingsOpen] = useState<boolean>(false);
+  const [isScanPrintOpen, setIsScanPrintOpen] = useState<boolean>(false);
+  const [isQuickSearchOpen, setIsQuickSearchOpen] = useState<boolean>(false);
   const [quickPriceProductIndex, setQuickPriceProductIndex] = useState<number>(0);
   const [printCategoryFilter, setPrintCategoryFilter] = useState<string | undefined>(undefined);
+  const [printInitialSource, setPrintInitialSource] = useState<'all' | 'queue' | 'updated'>('all');
+  const [printQueue, setPrintQueue] = useState<Record<string, number>>(() =>
+    loadPrintQueueFromStorage()
+  );
 
   // Theme State: 'dark' | 'light'
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -111,11 +147,49 @@ export const App: React.FC = () => {
   }, [template]);
 
   useEffect(() => {
+    if (isInitialProductsMountRef.current) {
+      isInitialProductsMountRef.current = false;
+      return;
+    }
     const timer = window.setTimeout(() => {
       saveProductsToStorage(products);
-    }, 500);
-    return () => window.clearTimeout(timer);
+    }, 150);
+    const flushNow = () => {
+      window.clearTimeout(timer);
+      saveProductsToStorage(latestProductsRef.current);
+    };
+    window.addEventListener('beforeunload', flushNow);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('beforeunload', flushNow);
+    };
   }, [products]);
+
+  const applyProductsUpdate = useCallback(
+    (nextOrUpdater: ProductItem[] | ((prev: ProductItem[]) => ProductItem[])) => {
+      productsMutatedBeforeHydrationRef.current = true;
+      const resolvedRaw =
+        typeof nextOrUpdater === 'function'
+          ? nextOrUpdater(latestProductsRef.current)
+          : nextOrUpdater;
+      const { items } = ensureUniqueProductIds(resolvedRaw);
+      latestProductsRef.current = items;
+      setProducts(items);
+      saveProductsToStorage(items);
+      if (sampleProductIndex >= items.length) {
+        setSampleProductIndex(Math.max(0, items.length - 1));
+      }
+      if (productsHydratedRef.current) {
+        const validIds = new Set(items.map((p) => p.id));
+        setPrintQueue((prev) => {
+          const entries = Object.entries(prev).filter(([id]) => validIds.has(id));
+          if (entries.length === Object.keys(prev).length) return prev;
+          return Object.fromEntries(entries);
+        });
+      }
+    },
+    [sampleProductIndex]
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -123,6 +197,25 @@ export const App: React.FC = () => {
     }, 350);
     return () => window.clearTimeout(timer);
   }, [mappings]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      savePrintQueueToStorage(printQueue);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [printQueue]);
+
+  const handleAddToPrintQueue = useCallback((productId: string, qty = 1) => {
+    if (!productId) return;
+    const validQty = Math.max(1, Math.min(999, Math.round(qty) || 1));
+    setPrintQueue((prev) => ({ ...prev, [productId]: validQty }));
+  }, []);
+
+  const handleClearPrintQueue = useCallback(() => {
+    setPrintQueue({});
+  }, []);
+
+  const printQueueCount = useMemo(() => Object.keys(printQueue).length, [printQueue]);
 
   // Update Template with history support
   const handleUpdateTemplate = useCallback(
@@ -184,30 +277,132 @@ export const App: React.FC = () => {
     setSelectedElementId(element.id);
   };
 
-  // Keyboard Shortcuts (Ctrl+Z, Ctrl+Y, Ctrl+P)
+  // Keyboard Shortcuts (Ctrl+Z, Ctrl+Y, Ctrl+P, Ctrl+D, Arrow Nudge, Delete)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsQuickSearchOpen((prev) => !prev);
+        return;
+      }
+
+      const targetTag = (e.target as HTMLElement | null)?.tagName || '';
+      const isEditingInput =
+        targetTag === 'INPUT' ||
+        targetTag === 'TEXTAREA' ||
+        targetTag === 'SELECT' ||
+        (e.target as HTMLElement | null)?.isContentEditable;
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        if (isEditingInput) return;
         e.preventDefault();
         handleUndo();
-      } else if (
+        return;
+      }
+      if (
         ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') ||
         ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z')
       ) {
+        if (isEditingInput) return;
         e.preventDefault();
         handleRedo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         setIsPrintPreviewOpen(true);
+        return;
+      }
+
+      const anyModalOpen =
+        isTemplatesOpen ||
+        isBulkImportOpen ||
+        isPrintPreviewOpen ||
+        isPresetSizesOpen ||
+        isProductManagerOpen ||
+        isQuickPriceOpen ||
+        isStoreSettingsOpen ||
+        isScanPrintOpen ||
+        isQuickSearchOpen;
+      if (anyModalOpen || isEditingInput || viewMode !== 'editor' || !selectedElementId) return;
+
+      const selectedEl = template.elements.find((el) => el.id === selectedElementId);
+      if (!selectedEl) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        const clone: TagElement = {
+          ...selectedEl,
+          id: `el_copy_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          name: `${selectedEl.name} (نسخة)`,
+          left: Math.min(template.widthMm - 2, Number((selectedEl.left + 3).toFixed(1))),
+          top: Math.min(template.heightMm - 2, Number((selectedEl.top + 3).toFixed(1))),
+          zIndex: template.elements.length + 1,
+        };
+        handleUpdateTemplate({ ...template, elements: [...template.elements, clone] });
+        setSelectedElementId(clone.id);
+        return;
+      }
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !selectedEl.locked) {
+        e.preventDefault();
+        handleUpdateTemplate({
+          ...template,
+          elements: template.elements.filter((el) => el.id !== selectedEl.id),
+        });
+        setSelectedElementId(null);
+        return;
+      }
+
+      if (
+        !selectedEl.locked &&
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown')
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 2 : 0.5;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        handleUpdateTemplate({
+          ...template,
+          elements: template.elements.map((el) =>
+            el.id === selectedEl.id
+              ? {
+                  ...el,
+                  left: Number((el.left + dx).toFixed(2)),
+                  top: Number((el.top + dy).toFixed(2)),
+                }
+              : el
+          ),
+        });
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleUndo, handleRedo]);
+  }, [
+    handleUndo,
+    handleRedo,
+    handleUpdateTemplate,
+    template,
+    selectedElementId,
+    viewMode,
+    isTemplatesOpen,
+    isBulkImportOpen,
+    isPrintPreviewOpen,
+    isPresetSizesOpen,
+    isProductManagerOpen,
+    isQuickPriceOpen,
+    isStoreSettingsOpen,
+    isScanPrintOpen,
+    isQuickSearchOpen,
+  ]);
 
-  const handleOpenPrintPreview = (filterCategory?: string) => {
+  const handleOpenPrintPreview = (
+    filterCategory?: string,
+    source: 'all' | 'queue' | 'updated' = 'all'
+  ) => {
     setPrintCategoryFilter(filterCategory);
+    setPrintInitialSource(source);
     setIsPrintPreviewOpen(true);
   };
 
@@ -245,7 +440,11 @@ export const App: React.FC = () => {
           setQuickPriceProductIndex(idx);
           setIsQuickPriceOpen(true);
         }}
-        onOpenMobileConnect={() => setIsMobileConnectOpen(true)}
+        onOpenStoreSettings={() => setIsStoreSettingsOpen(true)}
+        onOpenScanPrint={() => setIsScanPrintOpen(true)}
+        onOpenQuickSearch={() => setIsQuickSearchOpen(true)}
+        printQueueCount={printQueueCount}
+        onOpenPrintQueue={() => handleOpenPrintPreview(undefined, 'queue')}
         theme={theme}
         onToggleTheme={toggleTheme}
         viewMode={viewMode}
@@ -257,14 +456,15 @@ export const App: React.FC = () => {
         <DashboardView
           products={products}
           template={template}
-          onUpdateProducts={(newProducts) => {
-            setProducts(newProducts);
-            if (sampleProductIndex >= newProducts.length) {
-              setSampleProductIndex(Math.max(0, newProducts.length - 1));
-            }
-          }}
+          mappings={mappings}
+          onUpdateProducts={applyProductsUpdate}
           onOpenDesigner={() => setViewMode('editor')}
-          onOpenPrintPreview={(cat) => handleOpenPrintPreview(cat)}
+          onOpenPrintPreview={(cat) => handleOpenPrintPreview(cat, 'all')}
+          onOpenPrintUpdated={() => handleOpenPrintPreview(undefined, 'updated')}
+          onOpenPrintQueue={() => handleOpenPrintPreview(undefined, 'queue')}
+          printQueue={printQueue}
+          onAddToPrintQueue={handleAddToPrintQueue}
+          onOpenScanPrint={() => setIsScanPrintOpen(true)}
           onOpenBulkImport={() => setIsBulkImportOpen(true)}
           onOpenProductManager={() => setIsProductManagerOpen(true)}
           onOpenTemplates={() => setIsTemplatesOpen(true)}
@@ -286,7 +486,9 @@ export const App: React.FC = () => {
                 mobileEditorTab === 'elements'
                   ? 'order-2 flex flex-col h-[45vh] max-h-[380px] w-full border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 z-30 shadow-2xl flex-shrink-0'
                   : 'hidden'
-              } lg:order-1 lg:flex lg:flex-col lg:h-full lg:w-auto lg:border-t-0 lg:shadow-none lg:max-h-none`}
+              } lg:order-1 ${
+                showElementsPanel ? 'lg:flex' : 'lg:hidden'
+              } lg:flex-col lg:h-full lg:w-auto lg:border-t-0 lg:shadow-none lg:max-h-none`}
             >
               <div className="flex lg:hidden items-center justify-between px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex-shrink-0">
                 <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
@@ -323,6 +525,12 @@ export const App: React.FC = () => {
                 currentProductIndex={sampleProductIndex}
                 onSelectProductIndex={setSampleProductIndex}
                 mappings={mappings}
+                showElementsPanel={showElementsPanel}
+                onToggleElementsPanel={() => setShowElementsPanel((prev) => !prev)}
+                showPropertiesPanel={showPropertiesPanel}
+                onTogglePropertiesPanel={() => setShowPropertiesPanel((prev) => !prev)}
+                printQueue={printQueue}
+                onAddToPrintQueue={handleAddToPrintQueue}
               />
             </div>
 
@@ -332,7 +540,9 @@ export const App: React.FC = () => {
                 mobileEditorTab === 'properties'
                   ? 'order-2 flex flex-col h-[45vh] max-h-[380px] w-full border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 z-30 shadow-2xl flex-shrink-0'
                   : 'hidden'
-              } lg:order-3 lg:flex lg:flex-col lg:h-full lg:w-auto lg:border-t-0 lg:shadow-none lg:max-h-none`}
+              } lg:order-3 ${
+                showPropertiesPanel ? 'lg:flex' : 'lg:hidden'
+              } lg:flex-col lg:h-full lg:w-auto lg:border-t-0 lg:shadow-none lg:max-h-none`}
             >
               <div className="flex lg:hidden items-center justify-between px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex-shrink-0">
                 <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
@@ -416,6 +626,26 @@ export const App: React.FC = () => {
       )}
 
       {/* Modals (Conditionally mounted so closed modals consume zero CPU/memory) */}
+      {isQuickSearchOpen && (
+        <QuickSearchModal
+          isOpen={isQuickSearchOpen}
+          onClose={() => setIsQuickSearchOpen(false)}
+          products={products}
+          template={template}
+          mappings={mappings}
+          printQueue={printQueue}
+          onAddToPrintQueue={handleAddToPrintQueue}
+          onSelectProductIndex={(idx) => {
+            setSampleProductIndex(idx);
+            setViewMode('editor');
+          }}
+          onOpenQuickPriceEditor={(idx) => {
+            setQuickPriceProductIndex(idx);
+            setIsQuickPriceOpen(true);
+          }}
+        />
+      )}
+
       {isQuickPriceOpen && (
         <QuickPriceEditorModal
           isOpen={isQuickPriceOpen}
@@ -426,12 +656,17 @@ export const App: React.FC = () => {
           mappings={mappings}
           initialProductIndex={quickPriceProductIndex}
           onUpdateProduct={(updatedProduct, index) => {
-            setProducts((prev) => {
+            applyProductsUpdate((prev) => {
               const next = [...prev];
-              next[index] = updatedProduct;
+              if (index >= 0 && index < next.length) {
+                next[index] = updatedProduct;
+              }
               return next;
             });
           }}
+          printQueue={printQueue}
+          onAddToPrintQueue={handleAddToPrintQueue}
+          onOpenPrintQueue={() => handleOpenPrintPreview(undefined, 'queue')}
           onOpenPrintPreview={() => handleOpenPrintPreview()}
         />
       )}
@@ -441,6 +676,7 @@ export const App: React.FC = () => {
           isOpen={isTemplatesOpen}
           onClose={() => setIsTemplatesOpen(false)}
           onSelectTemplate={(tpl) => {
+            rememberTemplateForSize(tpl);
             handleUpdateTemplate(tpl);
             setSelectedElementId(null);
           }}
@@ -450,14 +686,14 @@ export const App: React.FC = () => {
       )}
 
       {isBulkImportOpen && (
-        <BulkImportWizardModal
+        <ImportWizard
           isOpen={isBulkImportOpen}
           onClose={() => setIsBulkImportOpen(false)}
           template={template}
           products={products}
           mappings={mappings}
           onApplyProducts={(newProducts, newMappings) => {
-            setProducts(newProducts);
+            applyProductsUpdate(newProducts);
             setMappings(newMappings);
             setSampleProductIndex(0);
           }}
@@ -470,13 +706,14 @@ export const App: React.FC = () => {
           onClose={() => setIsProductManagerOpen(false)}
           products={products}
           mappings={mappings}
-          onUpdateProducts={(newProducts) => {
-            setProducts(newProducts);
-            if (sampleProductIndex >= newProducts.length) {
-              setSampleProductIndex(Math.max(0, newProducts.length - 1));
-            }
-          }}
+          onUpdateProducts={applyProductsUpdate}
           onOpenBulkImport={() => setIsBulkImportOpen(true)}
+          printQueue={printQueue}
+          onAddToPrintQueue={handleAddToPrintQueue}
+          onOpenPrintQueue={() => {
+            setIsProductManagerOpen(false);
+            handleOpenPrintPreview(undefined, 'queue');
+          }}
         />
       )}
 
@@ -486,11 +723,32 @@ export const App: React.FC = () => {
           onClose={() => {
             setIsPrintPreviewOpen(false);
             setPrintCategoryFilter(undefined);
+            setPrintInitialSource('all');
           }}
           template={template}
           onUpdateTemplate={handleUpdateTemplate}
           products={printProducts}
           mappings={mappings}
+          printQueue={printQueue}
+          initialSource={printInitialSource}
+          onClearPrintQueue={handleClearPrintQueue}
+        />
+      )}
+
+      {isStoreSettingsOpen && (
+        <StoreSettingsModal
+          isOpen={isStoreSettingsOpen}
+          onClose={() => setIsStoreSettingsOpen(false)}
+          template={template}
+          onUpdateTemplate={handleUpdateTemplate}
+          products={products}
+          mappings={mappings}
+          onRestoreBackup={(restored: RestoreBackupResult) => {
+            if (restored.activeTemplate) handleUpdateTemplate(restored.activeTemplate);
+            if (restored.mappings) setMappings(restored.mappings);
+            if (restored.products) applyProductsUpdate(restored.products);
+            if (restored.printQueue) setPrintQueue(restored.printQueue);
+          }}
         />
       )}
 
@@ -499,6 +757,10 @@ export const App: React.FC = () => {
           isOpen={isPresetSizesOpen}
           onClose={() => setIsPresetSizesOpen(false)}
           template={template}
+          onSwitchToTemplate={(tpl) => {
+            handleUpdateTemplate(tpl);
+            setSelectedElementId(null);
+          }}
           onSelectSize={(w, h, rescale = true) => {
             if (rescale) {
               handleUpdateTemplate(rescaleTemplateToSize(template, w, h));
@@ -513,10 +775,16 @@ export const App: React.FC = () => {
         />
       )}
 
-      {isMobileConnectOpen && (
-        <MobileConnectModal
-          isOpen={isMobileConnectOpen}
-          onClose={() => setIsMobileConnectOpen(false)}
+      {isScanPrintOpen && (
+        <ScanPrintModal
+          isOpen={isScanPrintOpen}
+          onClose={() => setIsScanPrintOpen(false)}
+          products={products}
+          template={template}
+          mappings={mappings}
+          printQueue={printQueue}
+          onAddToPrintQueue={handleAddToPrintQueue}
+          onOpenPrintQueue={() => handleOpenPrintPreview(undefined, 'queue')}
         />
       )}
     </div>

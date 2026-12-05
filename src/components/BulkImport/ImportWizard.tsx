@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   X,
   Upload,
@@ -10,12 +10,50 @@ import {
   Sparkles,
   Download,
   Trash2,
-  Edit2,
-  Table as TableIcon,
 } from 'lucide-react';
 import { ProductItem, FieldMapping, TagTemplate } from '../../types';
 import { parseExcelFile, autoSuggestMappings, downloadSampleExcel } from '../../utils/excelParser';
 import { DEFAULT_SAMPLE_PRODUCTS } from '../../data/sampleProducts';
+import { ensureUniqueProductIds } from '../../utils/storage';
+
+const INTERNAL_PRODUCT_KEYS = new Set([
+  'id',
+  'category_id',
+  'quantity',
+  'priceUpdatedAt',
+  'previousPrice',
+  'isNewImport',
+]);
+
+const BASE_CATALOG_FIELDS = [
+  'product_name',
+  'price',
+  'old_price',
+  'barcode',
+  'unit',
+  'category',
+  'discount_percentage',
+  'origin',
+  'description',
+  'promo_period',
+];
+
+function extractColumnsFromProducts(items: ProductItem[]): string[] {
+  const cols: string[] = [];
+  const seen = new Set<string>();
+  const sampleLimit = Math.min(items.length, 50);
+  for (let i = 0; i < sampleLimit; i++) {
+    const row = items[i];
+    if (!row) continue;
+    for (const key of Object.keys(row)) {
+      if (!INTERNAL_PRODUCT_KEYS.has(key) && !seen.has(key)) {
+        seen.add(key);
+        cols.push(key);
+      }
+    }
+  }
+  return cols;
+}
 
 interface ImportWizardProps {
   isOpen: boolean;
@@ -24,6 +62,20 @@ interface ImportWizardProps {
   products: ProductItem[];
   mappings: FieldMapping[];
   onApplyProducts: (newProducts: ProductItem[], newMappings: FieldMapping[]) => void;
+}
+
+function normalizeLookupKey(val: unknown): string {
+  return String(val ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function normalizePriceCompare(val: unknown): string {
+  const s = String(val ?? '').trim();
+  if (!s) return '';
+  const n = parseFloat(s);
+  return isNaN(n) ? s : n.toFixed(2);
 }
 
 export const ImportWizard: React.FC<ImportWizardProps> = ({
@@ -36,9 +88,12 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
 }) => {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [file, setFile] = useState<File | null>(null);
-  const [fileColumns, setFileColumns] = useState<string[]>([]);
+  const [fileColumns, setFileColumns] = useState<string[]>(() =>
+    extractColumnsFromProducts(products)
+  );
   const [tempProducts, setTempProducts] = useState<ProductItem[]>(products);
   const [currentMappings, setCurrentMappings] = useState<FieldMapping[]>(mappings);
+  const [importMode, setImportMode] = useState<'replace' | 'merge'>('replace');
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [previewPage, setPreviewPage] = useState<number>(1);
@@ -46,21 +101,32 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (!isOpen) return;
+    setStep(1);
+    setFile(null);
+    setErrorMessage(null);
+    setPreviewPage(1);
+    setTempProducts(products);
+    setCurrentMappings(mappings);
+    setFileColumns(extractColumnsFromProducts(products));
+  }, [isOpen]);
 
-  // Extract all unique dynamic fields used in this template
-  const templateDynamicFields = Array.from(
-    new Set(
-      template.elements
-        .filter((el) => el.isDynamic && el.fieldName)
-        .map((el) => el.fieldName!)
-    )
+  const templateDynamicSet = useMemo(
+    () =>
+      new Set(
+        template.elements
+          .filter((el) => el.isDynamic && el.fieldName)
+          .map((el) => el.fieldName!)
+      ),
+    [template.elements]
   );
 
-  // If no dynamic fields are defined in template, supply the basic ones
-  const targetFields = templateDynamicFields.length > 0
-    ? templateDynamicFields
-    : ['product_name', 'price', 'old_price', 'barcode', 'unit', 'discount_percentage'];
+  if (!isOpen) return null;
+
+  // Always show active template dynamic fields first, followed by all standard catalog fields
+  const templateDynamicFields = Array.from(templateDynamicSet);
+  const targetFields = Array.from(new Set([...templateDynamicFields, ...BASE_CATALOG_FIELDS]));
 
   const fieldLabels: Record<string, string> = {
     product_name: 'اسم المنتج (product_name)',
@@ -73,6 +139,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
     origin: 'بلد المنشأ (origin)',
     category: 'القسم (category)',
     description: 'المواصفات والوصف (description)',
+    promo_period: 'فترة العرض (promo_period)',
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -84,6 +151,10 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
 
     try {
       const parsed = await parseExcelFile(uploadedFile);
+      if (parsed.rows.length === 0) {
+        setErrorMessage('الملف فارغ أو لا يحتوي على صفوف بيانات صالحة.');
+        return;
+      }
       setFile(uploadedFile);
       setFileColumns(parsed.columns);
       setTempProducts(parsed.rows);
@@ -97,6 +168,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
       setErrorMessage('فشل في قراءة الملف. تأكد من أن الملف بصيغة Excel أو CSV صالحة.');
     } finally {
       setLoading(false);
+      e.target.value = '';
     }
   };
 
@@ -159,7 +231,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
     safePreviewPage * PAGE_SIZE
   );
 
-  const handleFinish = () => {
+  const buildDiffResult = () => {
     const getCol = (field: string) => currentMappings.find((m) => m.templateField === field)?.fileColumn;
     const nameCol = getCol('product_name');
     const priceCol = getCol('price');
@@ -170,30 +242,99 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
     const originCol = getCol('origin');
     const descCol = getCol('description');
     const discountCol = getCol('discount_percentage');
+    const promoCol = getCol('promo_period');
     const qMap = getCol('print_quantity');
 
-    // Ensure all products have their resolved print_quantity and normalized fields for fast access
-    const resolvedProducts = tempProducts.map((p) => {
+    const byBarcode = new Map<string, ProductItem>();
+    const byName = new Map<string, ProductItem>();
+    for (const prevItem of products) {
+      const bc = normalizeLookupKey(prevItem.barcode ?? prevItem['الباركود']);
+      const nm = normalizeLookupKey(prevItem.product_name ?? prevItem['اسم المنتج']);
+      if (bc) byBarcode.set(bc, prevItem);
+      if (nm) byName.set(nm, prevItem);
+    }
+
+    const nowIso = new Date().toISOString();
+    let priceChangedCount = 0;
+    let newItemsCount = 0;
+    const matchedPrevIds = new Set<string>();
+
+    const resolvedProducts: ProductItem[] = tempProducts.map((p) => {
       const rawVal = qMap ? p[qMap] : (p.print_quantity || p.quantity || 1);
       const parsed = parseInt(String(rawVal), 10);
       const finalQty = isNaN(parsed) || parsed < 1 ? 1 : parsed;
+
+      const resolvedName =
+        (nameCol ? p[nameCol] : undefined) ?? p.product_name ?? p['اسم المنتج'] ?? p['اسم الصنف'] ?? '';
+      const resolvedPrice = (priceCol ? p[priceCol] : undefined) ?? p.price ?? p['السعر'] ?? '';
+      const resolvedOldPrice =
+        (oldPriceCol ? p[oldPriceCol] : undefined) ?? p.old_price ?? p['السعر السابق'] ?? '';
+      const resolvedBarcode = (barcodeCol ? p[barcodeCol] : undefined) ?? p.barcode ?? p['الباركود'] ?? '';
+
+      const bcKey = normalizeLookupKey(resolvedBarcode);
+      const nmKey = normalizeLookupKey(resolvedName);
+      const existing = (bcKey ? byBarcode.get(bcKey) : undefined) || (nmKey ? byName.get(nmKey) : undefined);
+
+      let priceUpdatedAt: string | undefined = existing?.priceUpdatedAt;
+      let previousPrice: string | undefined = existing?.previousPrice;
+      let isNewImport = false;
+
+      if (!existing) {
+        isNewImport = products.length > 0;
+        if (isNewImport) {
+          priceUpdatedAt = nowIso;
+          newItemsCount++;
+        }
+      } else {
+        matchedPrevIds.add(existing.id);
+        const oldCurPrice = normalizePriceCompare(existing.price ?? existing['السعر']);
+        const newCurPrice = normalizePriceCompare(resolvedPrice);
+        const oldPrevPrice = normalizePriceCompare(existing.old_price ?? existing['السعر السابق']);
+        const newPrevPrice = normalizePriceCompare(resolvedOldPrice);
+        if (newCurPrice !== oldCurPrice || newPrevPrice !== oldPrevPrice) {
+          priceUpdatedAt = nowIso;
+          previousPrice = String(existing.price ?? existing['السعر'] ?? '');
+          priceChangedCount++;
+        }
+      }
+
       return {
         ...p,
-        product_name: (nameCol ? p[nameCol] : undefined) ?? p.product_name ?? p['اسم المنتج'] ?? p['اسم الصنف'] ?? '',
-        price: (priceCol ? p[priceCol] : undefined) ?? p.price ?? p['السعر'] ?? '',
-        old_price: (oldPriceCol ? p[oldPriceCol] : undefined) ?? p.old_price ?? p['السعر السابق'] ?? '',
-        barcode: (barcodeCol ? p[barcodeCol] : undefined) ?? p.barcode ?? p['الباركود'] ?? '',
+        id: existing?.id || p.id,
+        product_name: resolvedName,
+        price: resolvedPrice,
+        old_price: resolvedOldPrice,
+        barcode: resolvedBarcode,
         unit: (unitCol ? p[unitCol] : undefined) ?? p.unit ?? p['الوحدة'] ?? '',
         category: (catCol ? p[catCol] : undefined) ?? p.category ?? p['القسم'] ?? '',
         origin: (originCol ? p[originCol] : undefined) ?? p.origin ?? p['بلد المنشأ'] ?? '',
         description: (descCol ? p[descCol] : undefined) ?? p.description ?? p['المواصفات'] ?? '',
-        discount_percentage: (discountCol ? p[discountCol] : undefined) ?? p.discount_percentage ?? p['نسبة الخصم'] ?? '',
+        discount_percentage:
+          (discountCol ? p[discountCol] : undefined) ?? p.discount_percentage ?? p['نسبة الخصم'] ?? '',
+        promo_period:
+          (promoCol ? p[promoCol] : undefined) ?? p.promo_period ?? p['فترة العرض'] ?? '',
         print_quantity: finalQty,
         quantity: finalQty,
+        priceUpdatedAt,
+        previousPrice,
+        isNewImport,
       };
     });
 
-    onApplyProducts(resolvedProducts, currentMappings);
+    const rawFinalList =
+      importMode === 'merge'
+        ? [...resolvedProducts, ...products.filter((p) => !matchedPrevIds.has(p.id))]
+        : resolvedProducts;
+    const { items: finalList } = ensureUniqueProductIds(rawFinalList);
+
+    return { finalList, priceChangedCount, newItemsCount };
+  };
+
+  const diffSummary = step === 3 ? buildDiffResult() : { finalList: tempProducts, priceChangedCount: 0, newItemsCount: 0 };
+
+  const handleFinish = () => {
+    const { finalList } = buildDiffResult();
+    onApplyProducts(finalList, currentMappings);
     onClose();
   };
 
@@ -302,15 +443,36 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
           {/* STEP 2: Field Mapping Wizard */}
           {step === 2 && (
             <div className="space-y-6">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">مطابقة أعمدة الملف بمتغيرات القالب والكمية</h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">حدد العمود المقابل لكل متغير، بما في ذلك عمود عدد النسخ والملصقات</p>
                 </div>
-                <div className="text-xs px-3 py-1 bg-slate-100 dark:bg-slate-800 rounded-lg text-slate-700 dark:text-slate-300">
-                  عدد الصفوف في الملف: <span className="font-bold text-emerald-600 dark:text-emerald-400">{tempProducts.length}</span>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="px-3 py-1 bg-slate-100 dark:bg-slate-800 rounded-lg text-slate-700 dark:text-slate-300">
+                    الأعمدة: <span className="font-bold text-brand-600 dark:text-brand-400">{fileColumns.length}</span>
+                  </span>
+                  <span className="px-3 py-1 bg-slate-100 dark:bg-slate-800 rounded-lg text-slate-700 dark:text-slate-300">
+                    الصفوف: <span className="font-bold text-emerald-600 dark:text-emerald-400">{tempProducts.length}</span>
+                  </span>
                 </div>
               </div>
+
+              {fileColumns.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 p-2.5 rounded-xl bg-slate-100/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                  <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 ml-1">
+                    أعمدة الملف:
+                  </span>
+                  {fileColumns.map((col) => (
+                    <span
+                      key={col}
+                      className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      {col}
+                    </span>
+                  ))}
+                </div>
+              )}
 
               <div className="space-y-3 bg-slate-50 dark:bg-slate-950/60 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
                 {Array.from(new Set([...targetFields, 'print_quantity'])).map((tField) => {
@@ -318,6 +480,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                   const selectedCol = currentMapping ? currentMapping.fileColumn : '';
 
                   const isQty = tField === 'print_quantity';
+                  const isInTemplate = templateDynamicSet.has(tField);
 
                   return (
                     <div
@@ -328,11 +491,16 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                           : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800/80 shadow-sm'
                       }`}
                     >
-                      <div className="flex items-center gap-2">
-                        <span className={`w-2 h-2 rounded-full ${isQty ? 'bg-emerald-500' : 'bg-brand-500'}`} />
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className={`w-2 h-2 rounded-full ${isQty ? 'bg-emerald-500' : isInTemplate ? 'bg-brand-500' : 'bg-slate-400'}`} />
                         <span className={`text-xs font-bold ${isQty ? 'text-emerald-800 dark:text-emerald-300' : 'text-slate-800 dark:text-slate-200'}`}>
                           {fieldLabels[tField] || tField}
                         </span>
+                        {isInTemplate && !isQty && (
+                          <span className="text-[10px] bg-brand-500/15 text-brand-700 dark:text-brand-300 px-1.5 py-0.5 rounded font-bold">
+                            في القالب
+                          </span>
+                        )}
                         {isQty && (
                           <span className="text-[10px] bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-400 px-1.5 py-0.5 rounded font-mono font-bold">
                             اختياري (الافتراضي 1)
@@ -390,6 +558,45 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                       </button>
                     ))}
                   </div>
+                </div>
+              </div>
+
+              {/* Price-Change Detection & Merge Mode Bar */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-amber-900 dark:text-amber-200">
+                    كشف التعديلات التلقائي:
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold">
+                    {diffSummary.priceChangedCount} تغيّر سعره
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold">
+                    {diffSummary.newItemsCount} صنف جديد
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-1 rounded-lg border border-amber-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => setImportMode('replace')}
+                    className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${
+                      importMode === 'replace'
+                        ? 'bg-brand-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    استبدال الكل
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportMode('merge')}
+                    className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${
+                      importMode === 'merge'
+                        ? 'bg-brand-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    دمج مع الأصناف الحالية
+                  </button>
                 </div>
               </div>
 

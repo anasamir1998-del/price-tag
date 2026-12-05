@@ -20,18 +20,61 @@ export async function parseExcelFile(file: File): Promise<{
         const sheetName = workbook.SheetNames[0];
         const worksheet = workbook.Sheets[sheetName];
 
-        const jsonData: any[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
-
-        if (jsonData.length === 0) {
+        const matrix = XLSX.utils.sheet_to_json<any[]>(worksheet, { header: 1, defval: '' });
+        if (matrix.length === 0) {
           resolve({ columns: [], rows: [], sheetNames: workbook.SheetNames });
           return;
         }
 
-        const columns = Object.keys(jsonData[0]);
-        const rows: ProductItem[] = jsonData.map((row, index) => ({
-          id: `item_${index + 1}`,
-          ...row,
-        }));
+        // Skip leading report/title rows: pick the first row in the top 10 rows with the richest headers
+        let headerRowIdx = 0;
+        let bestScore = -1;
+        const scanLimit = Math.min(matrix.length, 10);
+        for (let r = 0; r < scanLimit; r++) {
+          const row = Array.isArray(matrix[r]) ? matrix[r] : [];
+          const nonEmptyCount = row.filter((cell) => String(cell ?? '').trim() !== '').length;
+          if (nonEmptyCount > bestScore && nonEmptyCount >= 2) {
+            bestScore = nonEmptyCount;
+            headerRowIdx = r;
+          }
+        }
+
+        const rawHeaders = Array.isArray(matrix[headerRowIdx]) ? matrix[headerRowIdx] : [];
+        const maxCols = matrix
+          .slice(headerRowIdx, Math.min(matrix.length, headerRowIdx + 20))
+          .reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), rawHeaders.length);
+
+        const seenHeaders = new Set<string>();
+        const columns: string[] = [];
+        for (let c = 0; c < maxCols; c++) {
+          let base = String(rawHeaders[c] ?? '').trim();
+          if (!base) base = `عمود_${c + 1}`;
+          let uniqueCol = base;
+          let dup = 2;
+          while (seenHeaders.has(uniqueCol)) {
+            uniqueCol = `${base}_${dup++}`;
+          }
+          seenHeaders.add(uniqueCol);
+          columns.push(uniqueCol);
+        }
+
+        const importSeed = Date.now().toString(36);
+        const dataRows = matrix.slice(headerRowIdx + 1);
+        const rows: ProductItem[] = [];
+        for (let rIdx = 0; rIdx < dataRows.length; rIdx++) {
+          const rawRow = Array.isArray(dataRows[rIdx]) ? dataRows[rIdx] : [];
+          const hasAnyValue = columns.some((_, cIdx) => String(rawRow[cIdx] ?? '').trim() !== '');
+          if (!hasAnyValue) continue;
+
+          const itemObj: Record<string, any> = {};
+          for (let cIdx = 0; cIdx < columns.length; cIdx++) {
+            itemObj[columns[cIdx]] = rawRow[cIdx] ?? '';
+          }
+          rows.push({
+            ...itemObj,
+            id: `item_${importSeed}_${rows.length + 1}`,
+          });
+        }
 
         resolve({
           columns,
@@ -77,6 +120,7 @@ export function autoSuggestMappings(
     category: ['القسم', 'الفئة', 'المجموعة', 'category', 'group', 'dept'],
     origin: ['بلد المنشأ', 'المنشأ', 'الصنع', 'origin', 'made_in', 'country'],
     description: ['الوصف', 'تفاصيل', 'المواصفات', 'description', 'desc', 'details'],
+    promo_period: ['فترة العرض', 'مدة العرض', 'تاريخ العرض', 'promo_period', 'offer_period', 'valid_until'],
   };
 
   const isColumnAllowedForField = (tField: string, col: string): boolean => {
@@ -225,4 +269,66 @@ export function downloadSampleExcel(): void {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
   downloadFile(blob, 'sample_products_pricetags.xlsx');
+}
+
+/**
+ * Export the current catalog (or selected/filtered subset) back to an Excel (.xlsx) file
+ */
+export function exportProductsToExcel(
+  products: ProductItem[],
+  mappings?: FieldMapping[],
+  fileNamePrefix = 'PriceTags_Products'
+): void {
+  const colOf = (field: string) => mappings?.find((m) => m.templateField === field)?.fileColumn;
+  const pick = (p: ProductItem, field: string, aliases: string[]): string => {
+    const direct = p[field];
+    if (direct !== undefined && direct !== null && String(direct).trim() !== '') {
+      return String(direct).trim();
+    }
+    const mappedCol = colOf(field);
+    if (mappedCol && p[mappedCol] !== undefined && p[mappedCol] !== null && String(p[mappedCol]).trim() !== '') {
+      return String(p[mappedCol]).trim();
+    }
+    for (const a of aliases) {
+      if (p[a] !== undefined && p[a] !== null && String(p[a]).trim() !== '') {
+        return String(p[a]).trim();
+      }
+    }
+    return '';
+  };
+
+  const rows = products.map((p) => ({
+    'اسم المنتج': pick(p, 'product_name', ['اسم المنتج', 'اسم الصنف']),
+    'السعر': pick(p, 'price', ['السعر', 'سعر البيع']),
+    'السعر السابق': pick(p, 'old_price', ['السعر السابق', 'السعر قبل الخصم']),
+    'الباركود': pick(p, 'barcode', ['الباركود', 'كود الصنف']),
+    'الوحدة': pick(p, 'unit', ['الوحدة', 'الوزن']),
+    'عدد الملصقات': Number(p.print_quantity || p.quantity) || 1,
+    'نسبة الخصم': pick(p, 'discount_percentage', ['نسبة الخصم', 'الخصم']),
+    'القسم': pick(p, 'category', ['القسم', 'الفئة']),
+    'بلد المنشأ': pick(p, 'origin', ['بلد المنشأ', 'المنشأ']),
+    'فترة العرض': pick(p, 'promo_period', ['فترة العرض', 'مدة العرض']),
+  }));
+
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  worksheet['!cols'] = [
+    { wch: 36 },
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 12 },
+    { wch: 22 },
+    { wch: 14 },
+    { wch: 24 },
+  ];
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'الأصناف');
+  const excelBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+  const blob = new Blob([excelBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  downloadFile(blob, `${fileNamePrefix}_${dateStamp}.xlsx`);
 }

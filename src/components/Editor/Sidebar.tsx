@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useRef } from 'react';
 import {
   Type,
   DollarSign,
@@ -9,12 +9,9 @@ import {
   Minus,
   Sparkles,
   Layers,
-  Palette,
   Percent,
   Tag,
   Plus,
-  Sliders,
-  Maximize2,
   Image as ImageIcon,
   Upload,
   ShoppingBag,
@@ -22,11 +19,9 @@ import {
   HeartPulse,
   Leaf,
   Star,
-  Download,
 } from 'lucide-react';
 import { TagTemplate, TagElement, ElementType, BarcodeType, ShapeType } from '../../types';
 import { readAndCompressImageFile } from '../../utils/storage';
-import { downloadTemplateSvg } from '../../utils/tagRenderer';
 
 interface SidebarProps {
   template: TagTemplate;
@@ -40,10 +35,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   template,
   onUpdateTemplate,
   onAddElement,
-  selectedElementId,
-  onOpenPresetSizes,
 }) => {
-  const [activeTab, setActiveTab] = useState<'elements' | 'canvas'>('elements');
 
   // Helper to generate unique element IDs
   const createId = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`;
@@ -79,7 +71,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       isDynamic: true,
       fieldName: 'price',
       fallbackValue: '49.95',
-      suffix: ' ر.س',
+      suffix: ' ⃀',
       left: Math.max(2, template.widthMm / 2 - 15),
       top: Math.max(2, template.heightMm / 2 - 6),
       width: 30,
@@ -102,7 +94,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       isDynamic: true,
       fieldName: 'old_price',
       prefix: 'بدلاً من: ',
-      suffix: ' ر.س',
+      suffix: ' ⃀',
       fallbackValue: '65.00',
       left: Math.max(2, template.widthMm / 2 - 15),
       top: Math.max(2, template.heightMm / 2 - 4),
@@ -344,36 +336,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   return (
-    <aside className="w-full lg:w-72 xl:w-80 border-l border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/90 backdrop-blur-md flex flex-col h-full select-none transition-colors">
-      {/* Sidebar Tabs */}
-      <div className="flex border-b border-slate-200 dark:border-slate-800 p-1 bg-slate-100 dark:bg-slate-950/40">
-        <button
-          onClick={() => setActiveTab('elements')}
-          className={`flex-1 py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition-colors ${
-            activeTab === 'elements'
-              ? 'bg-brand-600 text-white shadow-sm'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800/50'
-          }`}
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>إضافة عناصر</span>
-        </button>
-        <button
-          onClick={() => setActiveTab('canvas')}
-          className={`flex-1 py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition-colors ${
-            activeTab === 'canvas'
-              ? 'bg-brand-600 text-white shadow-sm'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800/50'
-          }`}
-        >
-          <Sliders className="w-3.5 h-3.5" />
-          <span>إعدادات البطاقة</span>
-        </button>
+    <aside className="w-full lg:w-64 border-l border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/90 backdrop-blur-md flex flex-col h-full select-none transition-colors">
+      {/* Compact Header */}
+      <div className="flex items-center gap-1.5 px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40">
+        <Plus className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
+        <span className="text-xs font-bold text-slate-800 dark:text-slate-100">إضافة عناصر البطاقة</span>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-6">
-        {activeTab === 'elements' ? (
-          <>
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-5">
             {/* Dynamic Product Fields */}
             <div>
               <div className="flex items-center justify-between mb-2.5">
@@ -447,6 +417,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <Layers className="w-4 h-4 text-purple-600 dark:text-purple-400 mb-1.5 group-hover:scale-110 transition-transform" />
                   <span className="text-xs font-bold text-purple-900 dark:text-purple-200">شارة القسم</span>
                   <span className="text-[10px] text-purple-500 dark:text-purple-400">{"{{category}}"}</span>
+                </button>
+
+                <button
+                  onClick={() =>
+                    addDynamicText(
+                      'promo_period',
+                      'تاريخ سريان العرض',
+                      'يسري العرض حتى نفاذ الكمية',
+                      7.5,
+                      true
+                    )
+                  }
+                  className="flex flex-col items-start p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800/60 hover:border-amber-500/50 text-right transition-all group shadow-sm"
+                >
+                  <Sparkles className="w-4 h-4 text-amber-500 dark:text-amber-400 mb-1.5 group-hover:scale-110 transition-transform" />
+                  <span className="text-xs font-bold text-amber-900 dark:text-amber-200">تاريخ سريان العرض</span>
+                  <span className="text-[10px] text-amber-600 dark:text-amber-400">{"{{promo_period}}"}</span>
                 </button>
               </div>
             </div>
@@ -685,109 +672,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <Tag className="w-4 h-4 text-rose-500 dark:text-rose-400" />
                   <span className="text-xs font-bold text-rose-700 dark:text-rose-200">شارة عرض خاص</span>
                 </button>
-              </div>
-            </div>
-          </>
-        ) : (
-          /* Canvas & Card Settings Tab */
-          <div className="space-y-4">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">أبعاد البطاقة (بالمليمتر)</label>
+
                 <button
-                  onClick={onOpenPresetSizes}
-                  className="text-xs text-brand-600 dark:text-brand-400 hover:text-brand-700 dark:hover:text-brand-300 flex items-center gap-1"
+                  onClick={() => addBadge('شامل الضريبة', '#0f766e')}
+                  className="flex items-center gap-2 p-2.5 rounded-xl bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-900/50 border border-teal-200 dark:border-teal-800/50 text-right transition-all shadow-sm col-span-2"
                 >
-                  <Maximize2 className="w-3 h-3" />
-                  <span>مقاسات جاهزة</span>
+                  <Tag className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                  <span className="text-xs font-bold text-teal-800 dark:text-teal-200">شارة: السعر شامل الضريبة 15%</span>
                 </button>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mb-1 block">العرض (مم):</span>
-                  <input
-                    type="number"
-                    min="10"
-                    max="300"
-                    value={template.widthMm}
-                    onChange={(e) => onUpdateTemplate({ ...template, widthMm: Number(e.target.value) || 10 })}
-                    className="w-full bg-slate-50 dark:bg-slate-950/80 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mb-1 block">الارتفاع (مم):</span>
-                  <input
-                    type="number"
-                    min="10"
-                    max="300"
-                    value={template.heightMm}
-                    onChange={(e) => onUpdateTemplate({ ...template, heightMm: Number(e.target.value) || 10 })}
-                    className="w-full bg-slate-50 dark:bg-slate-950/80 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
-                  />
-                </div>
-              </div>
             </div>
-
-            <div>
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-2 block">لون خلفية البطاقة</label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="color"
-                  value={template.backgroundColor}
-                  onChange={(e) => onUpdateTemplate({ ...template, backgroundColor: e.target.value })}
-                  className="w-9 h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent cursor-pointer"
-                />
-                <input
-                  type="text"
-                  value={template.backgroundColor}
-                  onChange={(e) => onUpdateTemplate({ ...template, backgroundColor: e.target.value })}
-                  className="flex-1 bg-slate-50 dark:bg-slate-950/80 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white uppercase focus:border-brand-500 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-2 block">إطار البطاقة الخارجي</label>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mb-1 block">سُمك الإطار (مم):</span>
-                  <input
-                    type="number"
-                    min="0"
-                    max="5"
-                    step="0.1"
-                    value={template.borderWidth || 0}
-                    onChange={(e) => onUpdateTemplate({ ...template, borderWidth: Number(e.target.value) || 0 })}
-                    className="w-full bg-slate-50 dark:bg-slate-950/80 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mb-1 block">انحناء الزوايا (مم):</span>
-                  <input
-                    type="number"
-                    min="0"
-                    max="20"
-                    step="0.5"
-                    value={template.borderRadius || 0}
-                    onChange={(e) => onUpdateTemplate({ ...template, borderRadius: Number(e.target.value) || 0 })}
-                    className="w-full bg-slate-50 dark:bg-slate-950/80 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => downloadTemplateSvg(template)}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-teal-50 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800/60 text-xs font-bold transition-all shadow-sm"
-              >
-                <Download className="w-4 h-4" />
-                <span>تحميل القالب بصيغة SVG</span>
-              </button>
-            </div>
-          </div>
-        )}
       </div>
     </aside>
   );

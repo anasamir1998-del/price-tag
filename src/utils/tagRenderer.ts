@@ -1,7 +1,16 @@
-import { TagTemplate, TagElement, ProductItem, FieldMapping } from '../types';
+import { TagTemplate, TagElement, ProductItem, FieldMapping, StoreProfile } from '../types';
 import { mmToPx, PRINT_DPI, SCREEN_DPI } from './dimensions';
 import { generateBarcodeDataUrl } from './barcodeGenerator';
 import { downloadFile } from './fileDownloader';
+import {
+  containsSaudiRiyalToken,
+  drawSaudiRiyalOnCanvas,
+  getSaudiRiyalSvgGroup,
+  isStandaloneSaudiRiyal,
+  SAR_ASPECT_RATIO,
+  splitSaudiRiyalTokens,
+} from './saudiRiyalSymbol';
+import { getCachedStoreProfile } from './storage';
 
 const OPTIONAL_DYNAMIC_FIELDS = new Set(['old_price', 'discount_percentage']);
 const OLD_PRICE_COLUMN_KEYWORDS = ['سابق', 'قبل', 'قديم', 'old', 'before', 'was', 'prev', 'original'];
@@ -85,16 +94,26 @@ export function buildUpdatedProductPrices(
     }
   };
 
+  const prevPrice = String(product.price ?? product['السعر'] ?? '').trim();
+  const prevOldPrice = String(product.old_price ?? product['السعر السابق'] ?? '').trim();
+
   if (updates.productName !== undefined) {
     syncAliasKeys('product_name', updates.productName, ['اسم المنتج', 'اسم الصنف', 'المنتج', 'name']);
   }
   if (updates.price !== undefined) {
     syncAliasKeys('price', updates.price, ['السعر', 'سعر البيع']);
     updated['السعر'] = updates.price;
+    if (String(updates.price).trim() !== prevPrice) {
+      updated.previousPrice = prevPrice;
+      updated.priceUpdatedAt = new Date().toISOString();
+    }
   }
   if (updates.oldPrice !== undefined) {
     syncAliasKeys('old_price', updates.oldPrice, ['السعر السابق', 'السعر قبل الخصم']);
     updated['السعر السابق'] = updates.oldPrice;
+    if (String(updates.oldPrice).trim() !== prevOldPrice) {
+      updated.priceUpdatedAt = new Date().toISOString();
+    }
   }
   if (updates.printQuantity !== undefined) {
     updated.print_quantity = updates.printQuantity;
@@ -202,8 +221,20 @@ export function resolveElementText(
         val = String(item['نسبة الخصم'] || item['discount']);
       } else if (fieldName === 'description' && (item['المواصفات'] || item['الوصف'] || item['description'])) {
         val = String(item['المواصفات'] || item['الوصف'] || item['description']);
+      } else if (fieldName === 'promo_period') {
+        val = String(
+          item['تاريخ العرض'] ||
+            item['نهاية العرض'] ||
+            item['promo_period'] ||
+            getCachedStoreProfile().promoText ||
+            ''
+        );
       }
     }
+  }
+
+  if (fieldName === 'promo_period' && !val) {
+    val = getCachedStoreProfile().promoText || '';
   }
 
   if (OPTIONAL_DYNAMIC_FIELDS.has(fieldName)) {
@@ -250,6 +281,111 @@ function parsePriceWithDecimals(text: string): {
   };
 }
 
+function measureRichRiyalWidth(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  iconHeightPx: number
+): number {
+  const segments = splitSaudiRiyalTokens(text);
+  const iconW = iconHeightPx * SAR_ASPECT_RATIO;
+  const iconPad = iconHeightPx * 0.06;
+  let total = 0;
+  for (const seg of segments) {
+    if (seg.type === 'sar') {
+      total += iconW + iconPad * 2;
+    } else {
+      total += ctx.measureText(seg.value).width;
+    }
+  }
+  return total;
+}
+
+function drawRichRiyalText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  anchorX: number,
+  centerY: number,
+  iconHeightPx: number,
+  color: string,
+  direction: 'ltr' | 'rtl',
+  align: 'left' | 'center' | 'right',
+  maxWidth?: number
+): { startX: number; renderedWidth: number } {
+  const segments = splitSaudiRiyalTokens(text);
+  const iconW = iconHeightPx * SAR_ASPECT_RATIO;
+  const iconPad = iconHeightPx * 0.06;
+  const rawW = measureRichRiyalWidth(ctx, text, iconHeightPx);
+  const scaleX = maxWidth && rawW > maxWidth && rawW > 0 ? maxWidth / rawW : 1;
+  const renderedWidth = rawW * scaleX;
+
+  let startX = anchorX;
+  if (align === 'center') startX = anchorX - renderedWidth / 2;
+  else if (align === 'right') startX = anchorX - renderedWidth;
+
+  ctx.save();
+  if (scaleX < 1) {
+    ctx.translate(anchorX, centerY);
+    ctx.scale(scaleX, scaleX);
+    ctx.translate(-anchorX, -centerY);
+  }
+
+  let unscaledStartX = anchorX;
+  if (align === 'center') unscaledStartX = anchorX - rawW / 2;
+  else if (align === 'right') unscaledStartX = anchorX - rawW;
+
+  ctx.fillStyle = color;
+  ctx.textBaseline = 'middle';
+
+  if (direction === 'ltr') {
+    ctx.direction = 'ltr';
+    ctx.textAlign = 'left';
+    let curX = unscaledStartX;
+    for (const seg of segments) {
+      if (seg.type === 'sar') {
+        drawSaudiRiyalOnCanvas(ctx, curX + iconPad, centerY, iconHeightPx, color);
+        curX += iconW + iconPad * 2;
+      } else {
+        ctx.fillText(seg.value, curX, centerY);
+        curX += ctx.measureText(seg.value).width;
+      }
+    }
+  } else {
+    ctx.direction = 'rtl';
+    ctx.textAlign = 'right';
+    let curRightX = unscaledStartX + rawW;
+    for (const seg of segments) {
+      if (seg.type === 'sar') {
+        const segW = iconW + iconPad * 2;
+        drawSaudiRiyalOnCanvas(ctx, curRightX - segW + iconPad, centerY, iconHeightPx, color);
+        curRightX -= segW;
+      } else {
+        const segW = ctx.measureText(seg.value).width;
+        ctx.fillText(seg.value, curRightX, centerY);
+        curRightX -= segW;
+      }
+    }
+  }
+
+  ctx.restore();
+  return { startX, renderedWidth };
+}
+
+let svgMeasureCtx: CanvasRenderingContext2D | null = null;
+
+function measureSvgTextWidth(text: string, font: string, fontSizePx: number): number {
+  if (typeof document !== 'undefined') {
+    if (!svgMeasureCtx) {
+      const c = document.createElement('canvas');
+      svgMeasureCtx = c.getContext('2d');
+    }
+    if (svgMeasureCtx) {
+      svgMeasureCtx.font = font;
+      return svgMeasureCtx.measureText(text).width;
+    }
+  }
+  return text.length * fontSizePx * 0.55;
+}
+
 /**
  * Render a complete price tag to an HTML5 Canvas at target DPI
  */
@@ -271,7 +407,7 @@ export async function renderTagToCanvas(
   canvas.width = widthPx;
   canvas.height = heightPx;
 
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', options?.thermalMonochrome ? { willReadFrequently: true } : undefined);
   if (!ctx) return canvas;
 
   // Smoothing
@@ -442,18 +578,37 @@ export async function renderTagToCanvas(
           ctx.stroke();
         }
 
-        const fontSizePx = mmToPx((el.fontSize || 14) * 0.35, dpi);
+        let fontSizePx = mmToPx((el.fontSize || 14) * 0.35, dpi);
         const weight = el.fontWeight || 'normal';
         const style = el.fontStyle || 'normal';
         const family = el.fontFamily || 'Tajawal, Cairo, sans-serif';
+
+        const isPriceWithDecimals = (el.type === 'price' || el.smallDecimals) && el.smallDecimals !== false;
+        const parsedPrice = isPriceWithDecimals ? parsePriceWithDecimals(textToDraw) : null;
+
+        const shouldAutoShrink =
+          el.autoFit === true ||
+          (el.autoFit !== false && el.type === 'text' && el.isDynamic && el.fieldName === 'product_name');
+
+        if (!parsedPrice && shouldAutoShrink && widthElPx > 4) {
+          const maxW = Math.max(4, widthElPx * 0.96);
+          const maxH = Math.max(4, heightElPx * 0.88);
+          let candidatePx = el.autoFit === true ? Math.min(maxH, fontSizePx * 1.35) : fontSizePx;
+          candidatePx = Math.min(candidatePx, maxH);
+          ctx.font = `${style} ${weight} ${candidatePx}px ${family}`;
+          const measuredW = containsSaudiRiyalToken(textToDraw)
+            ? measureRichRiyalWidth(ctx, textToDraw, candidatePx * 0.9)
+            : ctx.measureText(textToDraw).width;
+          if (measuredW > maxW && measuredW > 0) {
+            candidatePx = Math.max(mmToPx(1.8, dpi), candidatePx * (maxW / measuredW));
+          }
+          fontSizePx = candidatePx;
+        }
 
         ctx.font = `${style} ${weight} ${fontSizePx}px ${family}`;
         ctx.fillStyle = el.textColor || '#0f172a';
         ctx.textBaseline = 'middle';
         const posY = topPx + heightElPx / 2;
-
-        const isPriceWithDecimals = (el.type === 'price' || el.smallDecimals) && el.smallDecimals !== false;
-        const parsedPrice = isPriceWithDecimals ? parsePriceWithDecimals(textToDraw) : null;
 
         if (parsedPrice) {
           const mainFont = `${style} ${weight} ${fontSizePx}px ${family}`;
@@ -466,9 +621,10 @@ export async function renderTagToCanvas(
           ctx.font = decFont;
           const decW = ctx.measureText('.' + parsedPrice.decPart).width;
 
+          const subIconH = fontSizePx * 0.55 * 0.9;
           ctx.font = subFont;
-          const prefW = parsedPrice.prefix ? ctx.measureText(parsedPrice.prefix).width : 0;
-          const suffW = parsedPrice.suffix ? ctx.measureText(parsedPrice.suffix).width : 0;
+          const prefW = parsedPrice.prefix ? measureRichRiyalWidth(ctx, parsedPrice.prefix, subIconH) : 0;
+          const suffW = parsedPrice.suffix ? measureRichRiyalWidth(ctx, parsedPrice.suffix, subIconH) : 0;
 
           const totalW = prefW + intW + decW + suffW;
 
@@ -487,7 +643,20 @@ export async function renderTagToCanvas(
 
           if (parsedPrice.prefix) {
             ctx.font = subFont;
-            ctx.fillText(parsedPrice.prefix, curX, posY);
+            if (containsSaudiRiyalToken(parsedPrice.prefix)) {
+              drawRichRiyalText(
+                ctx,
+                parsedPrice.prefix,
+                curX,
+                posY,
+                subIconH,
+                el.textColor || '#0f172a',
+                'ltr',
+                'left'
+              );
+            } else {
+              ctx.fillText(parsedPrice.prefix, curX, posY);
+            }
             curX += prefW;
           }
 
@@ -504,7 +673,20 @@ export async function renderTagToCanvas(
 
           if (parsedPrice.suffix) {
             ctx.font = subFont;
-            ctx.fillText(parsedPrice.suffix, curX, posY);
+            if (containsSaudiRiyalToken(parsedPrice.suffix)) {
+              drawRichRiyalText(
+                ctx,
+                parsedPrice.suffix,
+                curX,
+                posY,
+                subIconH,
+                el.textColor || '#0f172a',
+                'ltr',
+                'left'
+              );
+            } else {
+              ctx.fillText(parsedPrice.suffix, curX, posY);
+            }
             curX += suffW;
           }
 
@@ -533,23 +715,46 @@ export async function renderTagToCanvas(
 
           ctx.direction = 'rtl';
 
-          // Measure & wrap or fit text
-          ctx.fillText(textToDraw, posX, posY, widthElPx);
+          if (containsSaudiRiyalToken(textToDraw)) {
+            const { startX: lineStart, renderedWidth } = drawRichRiyalText(
+              ctx,
+              textToDraw,
+              posX,
+              posY,
+              fontSizePx * 0.9,
+              el.textColor || '#0f172a',
+              'rtl',
+              el.textAlign || 'right',
+              widthElPx
+            );
 
-          // Strikethrough if old_price / line-through
-          if (el.textDecoration === 'line-through') {
-            const metrics = ctx.measureText(textToDraw);
-            const textW = Math.min(metrics.width, widthElPx);
-            let startLineX = posX;
-            if (el.textAlign === 'center') startLineX = posX - textW / 2;
-            else if (el.textAlign === 'right') startLineX = posX - textW;
+            if (el.textDecoration === 'line-through') {
+              ctx.lineWidth = Math.max(1.5, fontSizePx * 0.08);
+              ctx.strokeStyle = el.textColor || '#ef4444';
+              ctx.beginPath();
+              ctx.moveTo(lineStart - 2, posY);
+              ctx.lineTo(lineStart + renderedWidth + 2, posY);
+              ctx.stroke();
+            }
+          } else {
+            // Measure & wrap or fit text
+            ctx.fillText(textToDraw, posX, posY, widthElPx);
 
-            ctx.lineWidth = Math.max(1.5, fontSizePx * 0.08);
-            ctx.strokeStyle = el.textColor || '#ef4444';
-            ctx.beginPath();
-            ctx.moveTo(startLineX - 2, posY);
-            ctx.lineTo(startLineX + textW + 2, posY);
-            ctx.stroke();
+            // Strikethrough if old_price / line-through
+            if (el.textDecoration === 'line-through') {
+              const metrics = ctx.measureText(textToDraw);
+              const textW = Math.min(metrics.width, widthElPx);
+              let startLineX = posX;
+              if (el.textAlign === 'center') startLineX = posX - textW / 2;
+              else if (el.textAlign === 'right') startLineX = posX - textW;
+
+              ctx.lineWidth = Math.max(1.5, fontSizePx * 0.08);
+              ctx.strokeStyle = el.textColor || '#ef4444';
+              ctx.beginPath();
+              ctx.moveTo(startLineX - 2, posY);
+              ctx.lineTo(startLineX + textW + 2, posY);
+              ctx.stroke();
+            }
           }
         }
         break;
@@ -807,25 +1012,77 @@ export async function renderTagToSvg(
 
         if (textToDraw) {
           const fontSizePx = mmToPx((el.fontSize || 14) * 0.35, SCREEN_DPI);
-          const fontFamily = escapeXml(el.fontFamily || 'Tajawal, Cairo, sans-serif');
-          const fontWeight = escapeXml(el.fontWeight || 'normal');
-          const fontStyle = escapeXml(el.fontStyle || 'normal');
-          const textColor = escapeXml(el.textColor || '#0f172a');
+          const rawFontFamily = el.fontFamily || 'Tajawal, Cairo, sans-serif';
+          const fontFamily = escapeXml(rawFontFamily);
+          const rawWeight = el.fontWeight || 'normal';
+          const fontWeight = escapeXml(rawWeight);
+          const rawStyle = el.fontStyle || 'normal';
+          const fontStyle = escapeXml(rawStyle);
+          const rawColor = el.textColor || '#0f172a';
+          const textColor = escapeXml(rawColor);
           const textDecoration = el.textDecoration === 'line-through' ? ' text-decoration="line-through"' : '';
 
-          let textX = leftPx + widthElPx - 2;
-          let textAnchor = 'start';
-          if (el.textAlign === 'center') {
-            textX = cx;
-            textAnchor = 'middle';
-          } else if (el.textAlign === 'left') {
-            textX = leftPx + 2;
-            textAnchor = 'end';
-          }
+          if (containsSaudiRiyalToken(textToDraw)) {
+            const iconH = fontSizePx * 0.9;
+            const iconW = iconH * SAR_ASPECT_RATIO;
 
-          innerParts.push(
-            `<text x="${textX}" y="${cy}" fill="${textColor}" font-family="${fontFamily}" font-size="${fontSizePx}" font-weight="${fontWeight}" font-style="${fontStyle}" text-anchor="${textAnchor}" dominant-baseline="central" direction="rtl"${textDecoration}>${escapeXml(textToDraw)}</text>`
-          );
+            if (isStandaloneSaudiRiyal(textToDraw)) {
+              let iconX = cx - iconW / 2;
+              if (el.textAlign === 'left') iconX = leftPx + 2;
+              else if (el.textAlign !== 'center') iconX = leftPx + widthElPx - iconW - 2;
+              innerParts.push(getSaudiRiyalSvgGroup(iconX, cy, iconH, rawColor));
+            } else {
+              const fontCss = `${rawStyle} ${rawWeight} ${fontSizePx}px ${rawFontFamily}`;
+              const segments = splitSaudiRiyalTokens(textToDraw);
+              const iconPad = iconH * 0.06;
+              const segWidths = segments.map((seg) =>
+                seg.type === 'sar'
+                  ? iconW + iconPad * 2
+                  : measureSvgTextWidth(seg.value, fontCss, fontSizePx)
+              );
+              const totalW = segWidths.reduce((sum, w) => sum + w, 0);
+
+              let startX = leftPx + widthElPx - 2 - totalW;
+              if (el.textAlign === 'center') startX = cx - totalW / 2;
+              else if (el.textAlign === 'left') startX = leftPx + 2;
+
+              let curRightX = startX + totalW;
+              for (let s = 0; s < segments.length; s++) {
+                const seg = segments[s];
+                const segW = segWidths[s];
+                if (seg.type === 'sar') {
+                  innerParts.push(
+                    getSaudiRiyalSvgGroup(curRightX - segW + iconPad, cy, iconH, rawColor)
+                  );
+                } else {
+                  innerParts.push(
+                    `<text x="${curRightX.toFixed(2)}" y="${cy}" fill="${textColor}" font-family="${fontFamily}" font-size="${fontSizePx}" font-weight="${fontWeight}" font-style="${fontStyle}" text-anchor="start" dominant-baseline="central" direction="rtl">${escapeXml(seg.value)}</text>`
+                  );
+                }
+                curRightX -= segW;
+              }
+
+              if (el.textDecoration === 'line-through') {
+                innerParts.push(
+                  `<line x1="${(startX - 2).toFixed(2)}" y1="${cy}" x2="${(startX + totalW + 2).toFixed(2)}" y2="${cy}" stroke="${textColor}" stroke-width="${Math.max(1.2, fontSizePx * 0.08).toFixed(2)}" />`
+                );
+              }
+            }
+          } else {
+            let textX = leftPx + widthElPx - 2;
+            let textAnchor = 'start';
+            if (el.textAlign === 'center') {
+              textX = cx;
+              textAnchor = 'middle';
+            } else if (el.textAlign === 'left') {
+              textX = leftPx + 2;
+              textAnchor = 'end';
+            }
+
+            innerParts.push(
+              `<text x="${textX}" y="${cy}" fill="${textColor}" font-family="${fontFamily}" font-size="${fontSizePx}" font-weight="${fontWeight}" font-style="${fontStyle}" text-anchor="${textAnchor}" dominant-baseline="central" direction="rtl"${textDecoration}>${escapeXml(textToDraw)}</text>`
+            );
+          }
         }
         break;
       }
@@ -1207,4 +1464,156 @@ export function rescaleTemplateToSize(
       };
     }),
   };
+}
+
+/**
+ * Applies saved StoreProfile (logo, store name, VAT/tax note) non-destructively to a template.
+ */
+export function applyStoreProfileToTemplate(
+  template: TagTemplate,
+  profile: StoreProfile,
+  options: { applyLogo?: boolean; applyStoreName?: boolean; applyTaxNote?: boolean } = {
+    applyLogo: true,
+    applyStoreName: true,
+    applyTaxNote: true,
+  }
+): TagTemplate {
+  let nextElements = [...template.elements];
+  let nextBgImage = template.backgroundImage;
+
+  if (options.applyLogo && profile.logoDataUrl) {
+    const logoIdx = nextElements.findIndex(
+      (el) =>
+        el.type === 'image' &&
+        el.id !== 'el_template_bg' &&
+        (el.id.startsWith('el_store_logo') || el.name.includes('شعار'))
+    );
+    if (logoIdx >= 0) {
+      nextElements[logoIdx] = {
+        ...nextElements[logoIdx],
+        imageUrl: profile.logoDataUrl,
+      };
+    } else {
+      const logoW = Number(Math.min(template.widthMm * 0.35, 18).toFixed(1));
+      const logoH = Number(Math.min(template.heightMm * 0.2, 10).toFixed(1));
+      nextElements.push({
+        id: `el_store_logo_${Date.now()}`,
+        type: 'image',
+        name: 'شعار المتجر الافتراضي',
+        imageUrl: profile.logoDataUrl,
+        imageFit: 'contain',
+        left: Number(((template.widthMm - logoW) / 2).toFixed(1)),
+        top: 1.5,
+        width: logoW,
+        height: logoH,
+        zIndex: nextElements.length + 1,
+      });
+    }
+    if (nextBgImage) {
+      nextBgImage = profile.logoDataUrl;
+    }
+  }
+
+  if (options.applyStoreName && profile.storeName.trim()) {
+    nextElements = nextElements.map((el) => {
+      if (
+        (el.type === 'text' || el.type === 'badge') &&
+        !el.isDynamic &&
+        (el.id.includes('store_name') || el.name.includes('اسم المتجر') || el.name.includes('العلامة'))
+      ) {
+        return { ...el, text: profile.storeName.trim() };
+      }
+      return el;
+    });
+  }
+
+  if (options.applyTaxNote && profile.taxNote.trim()) {
+    const taxIdx = nextElements.findIndex(
+      (el) =>
+        el.type === 'text' &&
+        !el.isDynamic &&
+        (el.id.includes('tax') || (el.text || '').includes('الضريبة') || el.name.includes('ضريب'))
+    );
+    if (taxIdx >= 0) {
+      nextElements[taxIdx] = {
+        ...nextElements[taxIdx],
+        text: profile.taxNote.trim(),
+      };
+    } else {
+      const noteW = Number((template.widthMm * 0.7).toFixed(1));
+      nextElements.push({
+        id: `el_tax_note_${Date.now()}`,
+        type: 'text',
+        name: 'ملاحظة الضريبة',
+        isDynamic: false,
+        text: profile.taxNote.trim(),
+        left: Number(((template.widthMm - noteW) / 2).toFixed(1)),
+        top: Number(Math.max(1, template.heightMm - 5).toFixed(1)),
+        width: noteW,
+        height: 4,
+        fontSize: 6.5,
+        fontWeight: '500',
+        textColor: '#475569',
+        textAlign: 'center',
+        fontFamily: 'Tajawal, sans-serif',
+        zIndex: nextElements.length + 1,
+      });
+    }
+  }
+
+  return {
+    ...template,
+    backgroundImage: nextBgImage,
+    elements: nextElements,
+  };
+}
+
+/**
+ * Render a price tag at 300 DPI and convert to a crisp PNG Blob (ideal for WhatsApp / social sharing).
+ */
+export async function renderTagToPngBlob(
+  template: TagTemplate,
+  item?: ProductItem,
+  mappings?: FieldMapping[],
+  dpi = 300
+): Promise<Blob> {
+  const cleanTpl = withOldPriceVisibility(template, template.showOldPrice !== false);
+  const canvas = await renderTagToCanvas(cleanTpl, item, mappings, dpi);
+  return await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('تعذر توليد صورة PNG'));
+    }, 'image/png');
+  });
+}
+
+export async function downloadTagAsPng(
+  template: TagTemplate,
+  item?: ProductItem,
+  mappings?: FieldMapping[]
+): Promise<void> {
+  const blob = await renderTagToPngBlob(template, item, mappings, 300);
+  const prodName = item ? String(item.product_name || item['اسم المنتج'] || '') : '';
+  const safeBase = (prodName || template.name || 'PriceTag').replace(/[/\\?%*:|"<>]/g, '_');
+  downloadFile(blob, `${safeBase}.png`, 'image/png');
+}
+
+export async function copyTagAsPngToClipboard(
+  template: TagTemplate,
+  item?: ProductItem,
+  mappings?: FieldMapping[]
+): Promise<'copied' | 'downloaded'> {
+  const blob = await renderTagToPngBlob(template, item, mappings, 300);
+  if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      return 'copied';
+    } catch {
+      // Fallback to download if clipboard write is blocked
+    }
+  }
+  const prodName = item ? String(item.product_name || item['اسم المنتج'] || '') : '';
+  const safeBase = (prodName || template.name || 'PriceTag').replace(/[/\\?%*:|"<>]/g, '_');
+  downloadFile(blob, `${safeBase}.png`, 'image/png');
+  return 'downloaded';
 }

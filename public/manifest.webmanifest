@@ -1,0 +1,21 @@
+{
+  "name": "PriceTag Pro - صانع بطاقات الأسعار",
+  "short_name": "PriceTag Pro",
+  "description": "تصميم وطباعة بطاقات الأسعار وملصقات الباركود للسوبرماركت والمتاجر",
+  "dir": "rtl",
+  "lang": "ar",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#020617",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

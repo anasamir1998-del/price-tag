@@ -24,6 +24,7 @@ import {
   Edit3,
   Image as ImageIcon,
   HelpCircle,
+  ShoppingCart,
 } from 'lucide-react';
 import { Html5Qrcode } from 'html5-qrcode';
 import { ProductItem, TagTemplate, FieldMapping } from '../types';
@@ -36,6 +37,7 @@ import {
 } from '../utils/tagRenderer';
 import { generateBarcodeDataUrl } from '../utils/barcodeGenerator';
 import { mmToPx, SCREEN_DPI } from '../utils/dimensions';
+import { renderTextWithSaudiRiyal, SaudiRiyalIcon } from './SaudiRiyalIcon';
 
 interface QuickPriceEditorModalProps {
   isOpen: boolean;
@@ -46,6 +48,9 @@ interface QuickPriceEditorModalProps {
   mappings: FieldMapping[];
   initialProductIndex?: number;
   onUpdateProduct: (updatedProduct: ProductItem, index: number) => void;
+  printQueue?: Record<string, number>;
+  onAddToPrintQueue?: (productId: string, qty?: number) => void;
+  onOpenPrintQueue?: () => void;
   onOpenPrintPreview?: () => void;
 }
 
@@ -70,9 +75,13 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
   mappings,
   initialProductIndex = 0,
   onUpdateProduct,
+  printQueue = {},
+  onAddToPrintQueue,
+  onOpenPrintQueue,
   onOpenPrintPreview,
 }) => {
   const [currentIndex, setCurrentIndex] = useState<number>(initialProductIndex);
+  const [autoQueueOnEdit, setAutoQueueOnEdit] = useState<boolean>(true);
   const [includeOldPrice, setIncludeOldPrice] = useState<boolean>(template.showOldPrice !== false);
 
   useEffect(() => {
@@ -417,6 +426,7 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
 
   // Handle Price Changes & Auto Discount Calc
   const handlePriceUpdate = (newPrice: string, newOldPrice: string, newQty: number) => {
+    const priceChanged = newPrice !== currentPrice || newOldPrice !== oldPrice;
     setCurrentPrice(newPrice);
     setOldPrice(newOldPrice);
     setPrintQuantity(newQty);
@@ -429,6 +439,9 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
     setDiscountBadge(String(updated.discount_percentage || ''));
 
     onUpdateProduct(updated, currentIndex);
+    if (autoQueueOnEdit && priceChanged && currentProduct?.id) {
+      onAddToPrintQueue?.(currentProduct.id, newQty);
+    }
     setIsSavedRecently(true);
     setTimeout(() => setIsSavedRecently(false), 1500);
   };
@@ -503,6 +516,20 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+            {Object.keys(printQueue).length > 0 && onOpenPrintQueue && (
+              <button
+                type="button"
+                onClick={() => {
+                  stopScanner();
+                  onClose();
+                  onOpenPrintQueue();
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold shadow-sm transition-all"
+              >
+                <ShoppingCart className="w-3.5 h-3.5" />
+                <span>السلة ({Object.keys(printQueue).length})</span>
+              </button>
+            )}
             {onOpenPrintPreview && (
               <button
                 onClick={() => {
@@ -602,8 +629,8 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
                         </span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-emerald-600 font-mono">
-                          {p.price || p['السعر']} ر.س
+                        <span className="text-xs font-bold text-emerald-600 font-mono inline-flex items-center gap-1">
+                          {p.price || p['السعر']} <SaudiRiyalIcon />
                         </span>
                         <span className="text-[10px] text-brand-600 font-bold">اختيار ←</span>
                       </div>
@@ -826,8 +853,8 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
                       onChange={(e) => handlePriceUpdate(currentPrice, e.target.value, printQuantity)}
                       className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl sm:rounded-2xl px-2.5 py-2.5 sm:py-3 text-sm sm:text-base text-slate-500 dark:text-slate-400 line-through font-mono font-bold text-center focus:border-brand-500 focus:outline-none shadow-sm"
                     />
-                    <span className="text-[10px] sm:text-[11px] text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 font-bold pointer-events-none">
-                      ر.س
+                    <span className="text-xs text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 font-bold pointer-events-none">
+                      <SaudiRiyalIcon />
                     </span>
                   </div>
                 </div>
@@ -847,8 +874,8 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
                       onChange={(e) => handlePriceUpdate(e.target.value, oldPrice, printQuantity)}
                       className="w-full bg-white dark:bg-slate-900 border-2 border-emerald-500 dark:border-emerald-600 rounded-xl sm:rounded-2xl px-2.5 py-2.5 sm:py-3 text-lg sm:text-xl text-emerald-600 dark:text-emerald-400 font-mono font-black text-center focus:outline-none shadow-md shadow-emerald-500/10"
                     />
-                    <span className="text-[10px] sm:text-[11px] text-emerald-600 font-bold absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none">
-                      ر.س
+                    <span className="text-xs text-emerald-600 font-bold absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none">
+                      <SaudiRiyalIcon />
                     </span>
                   </div>
                 </div>
@@ -923,6 +950,36 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              {onAddToPrintQueue && currentProduct?.id && (
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoQueueOnEdit}
+                      onChange={(e) => setAutoQueueOnEdit(e.target.checked)}
+                      className="rounded border-slate-300 text-amber-600 focus:ring-0"
+                    />
+                    <span>إضافة تلقائية لسلة الطباعة عند تعديل السعر</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => onAddToPrintQueue(currentProduct.id, printQuantity)}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors ${
+                      printQueue[currentProduct.id]
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-800 dark:text-amber-300'
+                        : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-amber-400'
+                    }`}
+                  >
+                    <ShoppingCart className="w-3.5 h-3.5" />
+                    <span>
+                      {printQueue[currentProduct.id]
+                        ? `في السلة (${printQueue[currentProduct.id]} ملصق) ✓`
+                        : 'أضف لسلة الطباعة'}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Quick Action Navigation Buttons */}
@@ -1051,7 +1108,9 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
                               padding: '0 2px',
                             }}
                           >
-                            {resolveElementText(el, currentProduct, mappings)}
+                            <span className="truncate">
+                              {renderTextWithSaudiRiyal(resolveElementText(el, currentProduct, mappings))}
+                            </span>
                           </div>
                         ) : el.type === 'badge' ? (
                           <div
