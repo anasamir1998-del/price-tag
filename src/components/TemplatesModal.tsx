@@ -18,6 +18,7 @@ import {
 import { TagTemplate } from '../types';
 import { PRESET_TEMPLATES } from '../data/presetTemplates';
 import { downloadTemplateSvg, renderTagToCanvas } from '../utils/tagRenderer';
+import { downloadFile } from '../utils/fileDownloader';
 import {
   loadCustomTemplatesFromStorage,
   saveCustomTemplatesToStorage,
@@ -199,6 +200,13 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
     }
   }, [activeTemplate]);
 
+  const handleDownloadJson = (tpl: TagTemplate) => {
+    const fullTpl = hydrateTemplate(tpl);
+    const jsonStr = JSON.stringify(fullTpl, null, 2);
+    const safeName = (fullTpl.name || 'template').replace(/[/\\?%*:|"<>]/g, '_');
+    downloadFile(jsonStr, `${safeName}.json`, 'application/json;charset=utf-8');
+  };
+
   if (!isOpen) return null;
 
   const categories = [
@@ -370,14 +378,25 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
             </button>
 
             {activeTemplate && !isSavingCurrent && !pendingUploadImage && (
-              <button
-                type="button"
-                onClick={() => setIsSavingCurrent(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 text-xs font-bold transition-all shadow-sm"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>حفظ الملصق الحالي كقالب</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadJson(activeTemplate)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 text-xs font-bold transition-all shadow-sm"
+                  title="تحميل القالب المفتوح حالياً بصيغة JSON"
+                >
+                  <FileJson className="w-3.5 h-3.5" />
+                  <span>تحميل الحالي JSON</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsSavingCurrent(true)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 text-xs font-bold transition-all shadow-sm"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>حفظ الملصق الحالي كقالب</span>
+                </button>
+              </>
             )}
             <button
               onClick={onClose}
@@ -684,7 +703,19 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
                     {tpl.widthMm} × {tpl.heightMm} مم
                   </span>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDownloadJson(tpl);
+                      }}
+                      className="flex items-center gap-1 px-2 py-1 rounded-md bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/70 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 text-[10px] font-bold transition-colors"
+                      title="تحميل هذا القالب بصيغة JSON"
+                    >
+                      <FileJson className="w-3 h-3" />
+                      <span>JSON</span>
+                    </button>
                     <button
                       type="button"
                       onClick={(e) => {
@@ -695,7 +726,7 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
                       title="تحميل هذا القالب بصيغة SVG"
                     >
                       <Download className="w-3 h-3" />
-                      <span>تحميل SVG</span>
+                      <span>SVG</span>
                     </button>
                     {activeTab === 'saved' && (
                       <button
