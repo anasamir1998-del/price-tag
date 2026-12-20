@@ -33,9 +33,17 @@ import { QuickPriceEditorModal } from './components/QuickPriceEditorModal';
 import { StoreSettingsModal } from './components/StoreSettingsModal';
 import { ScanPrintModal } from './components/ScanPrintModal';
 import { QuickSearchModal } from './components/QuickSearchModal';
+import { PromoFlyerModal } from './components/PromoFlyerModal';
+import { AutoTemplateRulesModal } from './components/AutoTemplateRulesModal';
 import { DashboardView } from './components/Dashboard/DashboardView';
 import { rescaleTemplateToSize } from './utils/tagRenderer';
 import { RestoreBackupResult } from './utils/backup';
+import {
+  loadCloudConfig,
+  parseCloudInviteFromLocation,
+  pullWorkspaceFromCloud,
+  pushWorkspaceToCloud,
+} from './utils/cloudSync';
 
 export const App: React.FC = () => {
   // View Mode: 'dashboard' | 'editor'
@@ -109,6 +117,8 @@ export const App: React.FC = () => {
   const [isStoreSettingsOpen, setIsStoreSettingsOpen] = useState<boolean>(false);
   const [isScanPrintOpen, setIsScanPrintOpen] = useState<boolean>(false);
   const [isQuickSearchOpen, setIsQuickSearchOpen] = useState<boolean>(false);
+  const [isPromoFlyerOpen, setIsPromoFlyerOpen] = useState<boolean>(false);
+  const [isAutoRulesOpen, setIsAutoRulesOpen] = useState<boolean>(false);
   const [quickPriceProductIndex, setQuickPriceProductIndex] = useState<number>(0);
   const [printCategoryFilter, setPrintCategoryFilter] = useState<string | undefined>(undefined);
   const [printInitialSource, setPrintInitialSource] = useState<'all' | 'queue' | 'updated'>('all');
@@ -138,6 +148,53 @@ export const App: React.FC = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
+  const suppressAutoCloudPushRef = useRef<boolean>(false);
+
+  // Auto-connect via #sync= link or auto-pull workspace/catalog from Supabase on startup
+  useEffect(() => {
+    const inviteCfg = parseCloudInviteFromLocation();
+    const cfg = inviteCfg || loadCloudConfig();
+    if (!cfg.enabled || !cfg.supabaseUrl || !cfg.supabaseAnonKey) return;
+    if (!inviteCfg && !cfg.autoSync) return;
+
+    const shouldPullProducts = Boolean(inviteCfg) || latestProductsRef.current.length <= 15;
+    suppressAutoCloudPushRef.current = true;
+    pullWorkspaceFromCloud(cfg, { includeProducts: shouldPullProducts })
+      .then((restored) => {
+        if (restored.activeTemplate) setTemplate(restored.activeTemplate);
+        if (restored.mappings) setMappings(restored.mappings);
+        if (restored.products) {
+          productsMutatedBeforeHydrationRef.current = true;
+          setProducts(restored.products);
+        }
+        if (restored.printQueue) setPrintQueue(restored.printQueue);
+      })
+      .catch(() => {})
+      .finally(() => {
+        window.setTimeout(() => {
+          suppressAutoCloudPushRef.current = false;
+        }, 1000);
+      });
+  }, []);
+
+  // Debounced background sync for settings, template, mappings & print queue
+  useEffect(() => {
+    if (suppressAutoCloudPushRef.current) return;
+    const cfg = loadCloudConfig();
+    if (!cfg.enabled || !cfg.autoSync || !cfg.supabaseUrl || !cfg.supabaseAnonKey) return;
+
+    const timer = window.setTimeout(() => {
+      pushWorkspaceToCloud(cfg, {
+        activeTemplate: template,
+        mappings,
+        printQueue,
+        includeProducts: false,
+      }).catch(() => {});
+    }, 1800);
+
+    return () => window.clearTimeout(timer);
+  }, [template, mappings, printQueue]);
+
   // Save to storage safely with debounce so rapid UI interactions (dragging, price edits, large product lists) never block the main thread
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -154,6 +211,18 @@ export const App: React.FC = () => {
     const timer = window.setTimeout(() => {
       saveProductsToStorage(products);
     }, 150);
+    const cloudTimer = window.setTimeout(() => {
+      if (suppressAutoCloudPushRef.current) return;
+      const cfg = loadCloudConfig();
+      if (!cfg.enabled || !cfg.autoSync || !cfg.supabaseUrl || !cfg.supabaseAnonKey) return;
+      pushWorkspaceToCloud(cfg, {
+        activeTemplate: template,
+        mappings,
+        products,
+        includeProducts: true,
+        printQueue,
+      }).catch(() => {});
+    }, 2500);
     const flushNow = () => {
       window.clearTimeout(timer);
       saveProductsToStorage(latestProductsRef.current);
@@ -161,6 +230,7 @@ export const App: React.FC = () => {
     window.addEventListener('beforeunload', flushNow);
     return () => {
       window.clearTimeout(timer);
+      window.clearTimeout(cloudTimer);
       window.removeEventListener('beforeunload', flushNow);
     };
   }, [products]);
@@ -323,7 +393,9 @@ export const App: React.FC = () => {
         isQuickPriceOpen ||
         isStoreSettingsOpen ||
         isScanPrintOpen ||
-        isQuickSearchOpen;
+        isQuickSearchOpen ||
+        isPromoFlyerOpen ||
+        isAutoRulesOpen;
       if (anyModalOpen || isEditingInput || viewMode !== 'editor' || !selectedElementId) return;
 
       const selectedEl = template.elements.find((el) => el.id === selectedElementId);
@@ -395,6 +467,8 @@ export const App: React.FC = () => {
     isStoreSettingsOpen,
     isScanPrintOpen,
     isQuickSearchOpen,
+    isPromoFlyerOpen,
+    isAutoRulesOpen,
   ]);
 
   const handleOpenPrintPreview = (
@@ -443,6 +517,8 @@ export const App: React.FC = () => {
         onOpenStoreSettings={() => setIsStoreSettingsOpen(true)}
         onOpenScanPrint={() => setIsScanPrintOpen(true)}
         onOpenQuickSearch={() => setIsQuickSearchOpen(true)}
+        onOpenPromoFlyer={() => setIsPromoFlyerOpen(true)}
+        onOpenAutoRules={() => setIsAutoRulesOpen(true)}
         printQueueCount={printQueueCount}
         onOpenPrintQueue={() => handleOpenPrintPreview(undefined, 'queue')}
         theme={theme}
@@ -785,6 +861,24 @@ export const App: React.FC = () => {
           printQueue={printQueue}
           onAddToPrintQueue={handleAddToPrintQueue}
           onOpenPrintQueue={() => handleOpenPrintPreview(undefined, 'queue')}
+        />
+      )}
+
+      {isPromoFlyerOpen && (
+        <PromoFlyerModal
+          isOpen={isPromoFlyerOpen}
+          onClose={() => setIsPromoFlyerOpen(false)}
+          products={products}
+          mappings={mappings}
+          printQueue={printQueue}
+        />
+      )}
+
+      {isAutoRulesOpen && (
+        <AutoTemplateRulesModal
+          isOpen={isAutoRulesOpen}
+          onClose={() => setIsAutoRulesOpen(false)}
+          activeTemplate={template}
         />
       )}
     </div>

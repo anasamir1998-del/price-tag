@@ -24,7 +24,16 @@ import {
   ChevronDown,
   History,
   Trash2,
+  Wand2,
 } from 'lucide-react';
+import { AutoTemplateRulesModal } from '../AutoTemplateRulesModal';
+import {
+  AutoTemplateRulesConfig,
+  getAllAvailableTemplates,
+  loadAutoTemplateRules,
+  resolveTemplateForProduct,
+  saveAutoTemplateRules,
+} from '../../utils/templateRules';
 import {
   TagTemplate,
   ProductItem,
@@ -97,6 +106,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   const [exportMenuOpen, setExportMenuOpen] = useState<boolean>(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);
   const [includeOldPrice, setIncludeOldPrice] = useState<boolean>(template.showOldPrice !== false);
+  const [autoRules, setAutoRules] = useState<AutoTemplateRulesConfig>(() => loadAutoTemplateRules());
+  const [isAutoRulesOpen, setIsAutoRulesOpen] = useState<boolean>(false);
 
   useEffect(() => {
     setIncludeOldPrice(template.showOldPrice !== false);
@@ -110,6 +121,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       setSidebarPage(1);
       setCurrentPageIndex(0);
       setExportMenuOpen(false);
+      setAutoRules(loadAutoTemplateRules());
     }
   }, [isOpen, initialSource]);
 
@@ -317,6 +329,11 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     return pageConfig.thermalMonochrome ? toThermalMonochromeTemplate(base) : base;
   }, [template, includeOldPrice, pageConfig.thermalMonochrome]);
 
+  const availableTemplatesList = useMemo(
+    () => getAllAvailableTemplates(template),
+    [template, isOpen, isAutoRulesOpen]
+  );
+
   // Grid & Spacing Settings
   const [gridConfig, setGridConfig] = useState<GridConfig>(() => {
     const isLabel =
@@ -337,6 +354,34 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   // Current preview page index
   const [currentPageIndex, setCurrentPageIndex] = useState<number>(0);
+
+  const resolveRawTemplateForItem = (item: ProductItem): TagTemplate => {
+    if (!autoRules.enabled) return withOldPriceVisibility(template, includeOldPrice);
+    const targetW = isSingleLabelMode
+      ? pageConfig.orientation === 'portrait'
+        ? pageConfig.widthMm
+        : pageConfig.heightMm
+      : gridConfig.tagWidthMm;
+    const targetH = isSingleLabelMode
+      ? pageConfig.orientation === 'portrait'
+        ? pageConfig.heightMm
+        : pageConfig.widthMm
+      : gridConfig.tagHeightMm;
+    const resolved = resolveTemplateForProduct(
+      item,
+      mappings,
+      autoRules,
+      availableTemplatesList,
+      template,
+      { widthMm: targetW, heightMm: targetH }
+    );
+    return withOldPriceVisibility(resolved, includeOldPrice);
+  };
+
+  const resolveRenderTemplateForItem = (item: ProductItem): TagTemplate => {
+    const raw = resolveRawTemplateForItem(item);
+    return pageConfig.thermalMonochrome ? toThermalMonochromeTemplate(raw) : raw;
+  };
 
   // Rendered Tag Canvases cache for sheet preview
   const [renderedTags, setRenderedTags] = useState<string[]>([]);
@@ -669,7 +714,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
       for (let i = startIndex; i < endIndex; i++) {
         const item = expandedProducts[i] || sourceProducts[0] || { id: 'default' };
-        const canvas = await renderTagToCanvas(renderTemplate, item, mappings, 150, {
+        const itemTpl = autoRules.enabled ? resolveRenderTemplateForItem(item) : renderTemplate;
+        const canvas = await renderTagToCanvas(itemTpl, item, mappings, 150, {
           thermalMonochrome: Boolean(pageConfig.thermalMonochrome),
         }); // Fast 150 DPI for UI preview
         images.push(canvas.toDataURL('image/png'));
@@ -685,7 +731,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, currentPageIndex, pageConfig, gridConfig, renderTemplate, expandedProducts, mappings, calculatedGrid.tagsPerPage, totalItems]);
+  }, [isOpen, currentPageIndex, pageConfig, gridConfig, renderTemplate, expandedProducts, mappings, calculatedGrid.tagsPerPage, totalItems, autoRules]);
 
   if (!isOpen) return null;
 
@@ -702,7 +748,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
     try {
       const blob = await exportToPdf(
-        renderTemplate,
+        autoRules.enabled ? resolveRawTemplateForItem : renderTemplate,
         expandedProducts,
         mappings,
         pageConfig,
@@ -780,9 +826,10 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     setProgress({ current: 0, total: Math.max(1, itemsToPrint.length) });
 
     try {
+      const tplInput = autoRules.enabled ? resolveRenderTemplateForItem : renderTemplate;
       if (activeProtocol === 'tspl') {
         const tsplBase64 = await buildTsplBatchBase64(
-          renderTemplate,
+          tplInput,
           itemsToPrint,
           mappings,
           pageConfig,
@@ -791,7 +838,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         await sendRawZplToPrinter(targetPrinter, tsplBase64, 'base64');
       } else {
         const zplData = await buildZplBatch(
-          renderTemplate,
+          tplInput,
           itemsToPrint,
           mappings,
           pageConfig,
@@ -904,10 +951,11 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
       for (let i = 0; i < totalItems; i++) {
         const item = expandedProducts[i] || products[0] || { id: `default_${i}` };
-        const cacheKey = item.id || JSON.stringify(item);
+        const itemTpl = autoRules.enabled ? resolveRenderTemplateForItem(item) : renderTemplate;
+        const cacheKey = `${itemTpl.id}:${item.id || JSON.stringify(item)}`;
         let dataUrl = renderedByKey.get(cacheKey);
         if (!dataUrl) {
-          const canvas = await renderTagToCanvas(renderTemplate, item, mappings, targetDpi, {
+          const canvas = await renderTagToCanvas(itemTpl, item, mappings, targetDpi, {
             thermalMonochrome: Boolean(pageConfig.thermalMonochrome),
           });
           const finalCanvas = rotation ? rotateCanvas(canvas, rotation) : canvas;
@@ -1222,6 +1270,34 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             >
               <span>ورق A4 ({template.widthMm}×{template.heightMm})</span>
             </button>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = { ...autoRules, enabled: !autoRules.enabled };
+                  saveAutoTemplateRules(next);
+                  setAutoRules(next);
+                }}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all ${
+                  autoRules.enabled
+                    ? 'bg-fuchsia-600 text-white border-fuchsia-500 shadow-sm'
+                    : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-fuchsia-400'
+                }`}
+                title="التبديل التلقائي للقالب حسب نوع كل صنف (عرض / ميزان / كرتون)"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                <span>قوالب تلقائية {autoRules.enabled ? '✓' : ''}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsAutoRulesOpen(true)}
+                className="p-1 rounded-lg text-[11px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-500 hover:text-fuchsia-600 dark:hover:text-fuchsia-400"
+                title="إعداد قواعد القوالب التلقائية"
+              >
+                <Settings className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
           {isSingleLabelMode && (
@@ -2524,6 +2600,15 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           </div>
         </div>
       </div>
+
+      {isAutoRulesOpen && (
+        <AutoTemplateRulesModal
+          isOpen={isAutoRulesOpen}
+          onClose={() => setIsAutoRulesOpen(false)}
+          activeTemplate={template}
+          onSaveRules={(next) => setAutoRules(next)}
+        />
+      )}
     </div>
   );
 };

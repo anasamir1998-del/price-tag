@@ -8,7 +8,7 @@ import { PRINT_DPI } from './dimensions';
  * Export products to high-resolution print-ready PDF
  */
 export async function exportToPdf(
-  template: TagTemplate,
+  template: TagTemplate | ((item: ProductItem) => TagTemplate),
   items: ProductItem[],
   mappings: FieldMapping[],
   pageConfig: PageConfig,
@@ -31,9 +31,7 @@ export async function exportToPdf(
   const pdfOrientation = pageWidthMm >= pageHeightMm ? 'landscape' : 'portrait';
 
   const effectiveDpi = pageConfig.printDpi || PRINT_DPI;
-  const effectiveTemplate = pageConfig.thermalMonochrome
-    ? toThermalMonochromeTemplate(template)
-    : template;
+  const resolveRawTpl = typeof template === 'function' ? template : () => template;
 
   const drawWidthMm = isSingleLabel ? grid.gridWidthMm : gridConfig.tagWidthMm;
   const drawHeightMm = isSingleLabel ? grid.gridHeightMm : gridConfig.tagHeightMm;
@@ -75,7 +73,11 @@ export async function exportToPdf(
         posX += offX;
         posY += offY;
 
-        const cacheKey = item?.id || JSON.stringify(item);
+        const rawTpl = resolveRawTpl(item);
+        const effectiveTemplate = pageConfig.thermalMonochrome
+          ? toThermalMonochromeTemplate(rawTpl)
+          : rawTpl;
+        const cacheKey = `${effectiveTemplate.id}:${item?.id || JSON.stringify(item)}`;
         let tagImgData = renderedCache.get(cacheKey);
         if (!tagImgData) {
           const tagCanvas = await renderTagToCanvas(effectiveTemplate, item, mappings, effectiveDpi, {

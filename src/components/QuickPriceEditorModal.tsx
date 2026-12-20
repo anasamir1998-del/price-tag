@@ -118,6 +118,11 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
   const [oldPrice, setOldPrice] = useState<string>('');
   const [printQuantity, setPrintQuantity] = useState<number>(1);
   const [discountBadge, setDiscountBadge] = useState<string>('');
+  const [extraToolTab, setExtraToolTab] = useState<'none' | 'weight' | 'bundle'>('none');
+  const [pricePerKgInput, setPricePerKgInput] = useState<string>('');
+  const [packGramsInput, setPackGramsInput] = useState<string>('250');
+  const [bundleQtyInput, setBundleQtyInput] = useState<string>('3');
+  const [bundlePriceInput, setBundlePriceInput] = useState<string>('');
 
   useEffect(() => {
     if (isOpen) {
@@ -152,6 +157,11 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
       } else {
         setDiscountBadge(currentProduct.discount_percentage || '');
       }
+
+      setPricePerKgInput(String(currentProduct.price_per_kg ?? ''));
+      setPackGramsInput(String(currentProduct.pack_weight_grams ?? '250'));
+      setBundleQtyInput(String(currentProduct.bundle_qty ?? '3'));
+      setBundlePriceInput(String(currentProduct.bundle_price ?? ''));
     }
   }, [currentIndex, currentProduct]);
 
@@ -454,6 +464,64 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
       const newCur = (base * (1 - pct / 100)).toFixed(2);
       handlePriceUpdate(newCur, newOld, printQuantity);
     }
+  };
+
+  // Apply scale/weight pricing (computes pack price from price/kg & grams, or computes price/kg from pack price)
+  const applyWeightPricing = (kgPriceStr: string, gramsStr: string, updatePackPrice: boolean) => {
+    setPricePerKgInput(kgPriceStr);
+    setPackGramsInput(gramsStr);
+    const kgPrice = parseFloat(kgPriceStr);
+    const grams = parseFloat(gramsStr);
+    const curNum = parseFloat(currentPrice);
+
+    let nextPrice = currentPrice;
+    let resolvedKgStr = kgPriceStr.trim();
+
+    if (updatePackPrice && kgPrice > 0 && grams > 0) {
+      nextPrice = ((kgPrice * grams) / 1000).toFixed(2);
+      setCurrentPrice(nextPrice);
+    } else if (!updatePackPrice && curNum > 0 && grams > 0) {
+      resolvedKgStr = ((curNum / grams) * 1000).toFixed(2);
+      setPricePerKgInput(resolvedKgStr);
+    }
+
+    const unitText =
+      grams > 0 ? (grams >= 1000 && grams % 1000 === 0 ? `${grams / 1000} كجم` : `${grams} جم`) : undefined;
+
+    const updated = buildUpdatedProductPrices(
+      currentProduct,
+      {
+        price: nextPrice,
+        oldPrice,
+        printQuantity,
+        unit: unitText,
+        packWeightGrams: grams > 0 ? grams : null,
+        pricePerKg: resolvedKgStr,
+      },
+      mappings
+    );
+    onUpdateProduct(updated, currentIndex);
+    setIsSavedRecently(true);
+    setTimeout(() => setIsSavedRecently(false), 1200);
+  };
+
+  // Apply multi-buy bundle offer (e.g., "3 حبات بـ 10")
+  const applyBundleOffer = (qtyStr: string, totalStr: string) => {
+    setBundleQtyInput(qtyStr);
+    setBundlePriceInput(totalStr);
+    const qty = parseInt(qtyStr, 10) || 0;
+    const total = parseFloat(totalStr);
+    const updated = buildUpdatedProductPrices(
+      currentProduct,
+      {
+        bundleQty: qty > 1 && total > 0 ? qty : null,
+        bundlePrice: qty > 1 && total > 0 ? totalStr.trim() : '',
+      },
+      mappings
+    );
+    onUpdateProduct(updated, currentIndex);
+    setIsSavedRecently(true);
+    setTimeout(() => setIsSavedRecently(false), 1200);
   };
 
   // Save and Move to Next Product
@@ -980,6 +1048,141 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
                   </button>
                 </div>
               )}
+
+              {/* Compact Scale/Weight & Multi-Buy Bundle Offer Helpers */}
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExtraToolTab((t) => (t === 'weight' ? 'none' : 'weight'))}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                      extraToolTab === 'weight' || currentProduct.pack_weight_grams || currentProduct.price_per_kg
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    ⚖️ حاسبة الميزان والوزن
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExtraToolTab((t) => (t === 'bundle' ? 'none' : 'bundle'))}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                      extraToolTab === 'bundle' || currentProduct.bundle_offer_text
+                        ? 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    🎁 عرض كميات (مثل: 3 بـ 10)
+                  </button>
+                </div>
+
+                {extraToolTab === 'weight' && (
+                  <div className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                          الوزن بالجرام:
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={packGramsInput}
+                          onChange={(e) => applyWeightPricing(pricePerKgInput, e.target.value, Number(pricePerKgInput) > 0)}
+                          placeholder="250"
+                          className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono font-bold text-center text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                          سعر الكيلو (⃀):
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={pricePerKgInput}
+                          onChange={(e) => applyWeightPricing(e.target.value, packGramsInput, true)}
+                          placeholder="مثال: 80"
+                          className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono font-bold text-center text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1">
+                        {[100, 250, 500, 1000].map((g) => (
+                          <button
+                            key={g}
+                            type="button"
+                            onClick={() => applyWeightPricing(pricePerKgInput, String(g), Number(pricePerKgInput) > 0)}
+                            className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                              Number(packGramsInput) === g
+                                ? 'bg-amber-600 text-white border-amber-600'
+                                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                            }`}
+                          >
+                            {g >= 1000 ? '1 كجم' : `${g} جم`}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => applyWeightPricing('', packGramsInput, false)}
+                        className="text-[10px] font-bold text-brand-600 dark:text-brand-400 hover:underline"
+                      >
+                        احسب سعر الكيلو من السعر الحالي
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {extraToolTab === 'bundle' && (
+                  <div className="p-2.5 rounded-xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-800/50 space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                          عدد الحبات بالعرض:
+                        </label>
+                        <input
+                          type="number"
+                          min="2"
+                          max="99"
+                          value={bundleQtyInput}
+                          onChange={(e) => applyBundleOffer(e.target.value, bundlePriceInput)}
+                          placeholder="3"
+                          className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono font-bold text-center text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                          إجمالي سعر العرض (⃀):
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={bundlePriceInput}
+                          onChange={(e) => applyBundleOffer(bundleQtyInput, e.target.value)}
+                          placeholder="مثال: 10"
+                          className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono font-bold text-center text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                    {currentProduct.bundle_offer_text && (
+                      <div className="flex items-center justify-between text-[11px] font-bold text-rose-700 dark:text-rose-300">
+                        <span>
+                          المعروض: {currentProduct.bundle_offer_text} ⃀ • الحبة بـ {currentProduct.unit_price_in_bundle} ⃀
+                          {currentProduct.savings_amount ? ` (توفير ${currentProduct.savings_amount} ⃀)` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => applyBundleOffer('3', '')}
+                          className="text-rose-500 hover:underline text-[10px]"
+                        >
+                          إلغاء العرض
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Quick Action Navigation Buttons */}

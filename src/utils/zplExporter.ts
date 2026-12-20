@@ -210,7 +210,7 @@ function groupConsecutiveItems(items: ProductItem[]): { item: ProductItem; key: 
  * items into single ^GFA blocks with ^PQ<copies> for instant printing.
  */
 export async function buildZplBatch(
-  template: TagTemplate,
+  template: TagTemplate | ((item: ProductItem) => TagTemplate),
   items: ProductItem[],
   mappings: FieldMapping[],
   pageConfig: PageConfig,
@@ -224,6 +224,7 @@ export async function buildZplBatch(
   const offsetXMm = pageConfig.printOffsetXMm || 0;
   const offsetYMm = pageConfig.printOffsetYMm || 0;
   const rotation = pageConfig.printRotation || 0;
+  const resolveTpl = typeof template === 'function' ? template : () => template;
 
   const runs = groupConsecutiveItems(items);
   const zplCache = new Map<string, string>();
@@ -232,11 +233,13 @@ export async function buildZplBatch(
   const total = Math.max(1, items.length);
 
   for (const run of runs) {
-    if (zplCache.has(run.key)) {
-      const cached = zplCache.get(run.key)!;
+    const itemTemplate = resolveTpl(run.item);
+    const cacheKey = `${itemTemplate.id}:${run.key}`;
+    if (zplCache.has(cacheKey)) {
+      const cached = zplCache.get(cacheKey)!;
       zplBlocks.push(cached.replace(/\^PQ\d+,0,1,Y/, `^PQ${run.copies},0,1,Y`));
     } else {
-      const baseCanvas = await renderTagToCanvas(template, run.item, mappings, dpi, {
+      const baseCanvas = await renderTagToCanvas(itemTemplate, run.item, mappings, dpi, {
         thermalMonochrome: true,
       });
       const zpl = canvasToZplLabel(baseCanvas, {
@@ -249,7 +252,7 @@ export async function buildZplBatch(
         offsetYMm,
         rotation,
       });
-      zplCache.set(run.key, zpl);
+      zplCache.set(cacheKey, zpl);
       zplBlocks.push(zpl);
     }
 
@@ -266,7 +269,7 @@ export async function buildZplBatch(
  * Generates a Base64-encoded TSPL2 binary print batch for Xprinter/TSC-compatible label printers.
  */
 export async function buildTsplBatchBase64(
-  template: TagTemplate,
+  template: TagTemplate | ((item: ProductItem) => TagTemplate),
   items: ProductItem[],
   mappings: FieldMapping[],
   pageConfig: PageConfig,
@@ -280,6 +283,7 @@ export async function buildTsplBatchBase64(
   const offsetXMm = pageConfig.printOffsetXMm || 0;
   const offsetYMm = pageConfig.printOffsetYMm || 0;
   const rotation = pageConfig.printRotation || 0;
+  const resolveTpl = typeof template === 'function' ? template : () => template;
 
   const runs = groupConsecutiveItems(items);
   const canvasCache = new Map<string, HTMLCanvasElement>();
@@ -289,12 +293,14 @@ export async function buildTsplBatchBase64(
   const total = Math.max(1, items.length);
 
   for (const run of runs) {
-    let baseCanvas = canvasCache.get(run.key);
+    const itemTemplate = resolveTpl(run.item);
+    const cacheKey = `${itemTemplate.id}:${run.key}`;
+    let baseCanvas = canvasCache.get(cacheKey);
     if (!baseCanvas) {
-      baseCanvas = await renderTagToCanvas(template, run.item, mappings, dpi, {
+      baseCanvas = await renderTagToCanvas(itemTemplate, run.item, mappings, dpi, {
         thermalMonochrome: true,
       });
-      canvasCache.set(run.key, baseCanvas);
+      canvasCache.set(cacheKey, baseCanvas);
     }
 
     const bytes = canvasToTsplBytes(baseCanvas, {

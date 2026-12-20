@@ -46,13 +46,16 @@ export async function generateBarcodeDataUrl(
 
     switch (type) {
       case 'ean13':
-        bcid = 'ean13';
+        // Only encode as EAN-13 if input already has exact 13 digits; never pad or alter digit count
+        bcid = /^\d{13}$/.test(safeText) ? 'ean13' : 'code128';
         break;
       case 'ean8':
-        bcid = 'ean8';
+        // Only encode as EAN-8 if input already has exact 8 digits; never pad or alter digit count
+        bcid = /^\d{8}$/.test(safeText) ? 'ean8' : 'code128';
         break;
       case 'upca':
-        bcid = 'upca';
+        // Only encode as UPC-A if input already has exact 12 digits
+        bcid = /^\d{12}$/.test(safeText) ? 'upca' : 'code128';
         break;
       case 'code39':
         bcid = 'code39';
@@ -63,29 +66,10 @@ export async function generateBarcodeDataUrl(
         break;
     }
 
-    // Sanitize text for specific barcode requirements
-    let validatedText = safeText;
-    if (bcid === 'ean13') {
-      // EAN-13 requires 12 or 13 digits
-      const digitsOnly = safeText.replace(/\D/g, '');
-      if (digitsOnly.length >= 12) {
-        validatedText = digitsOnly.substring(0, 12);
-      } else {
-        validatedText = digitsOnly.padEnd(12, '0');
-      }
-    } else if (bcid === 'ean8') {
-      const digitsOnly = safeText.replace(/\D/g, '');
-      if (digitsOnly.length >= 7) {
-        validatedText = digitsOnly.substring(0, 7);
-      } else {
-        validatedText = digitsOnly.padEnd(7, '0');
-      }
-    }
-
     const hexColor = (options.color || '#000000').replace('#', '');
     const bwipOptions: any = {
       bcid: bcid,
-      text: validatedText,
+      text: safeText,
       scale: scale,
       height: 12, // Bar height in millimeters
       includetext: includeText,
@@ -112,9 +96,10 @@ export async function generateBarcodeDataUrl(
         bcid: 'code128',
         text: safeText,
         scale: scale,
-        height: 10,
+        height: 12,
         includetext: includeText,
         textxalign: 'center',
+        textsize: 10,
         barcolor: hexColor,
         textcolor: hexColor,
       };

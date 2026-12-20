@@ -20,6 +20,8 @@ import {
   ShoppingCart,
   ScanBarcode,
   Search,
+  Image as ImageIcon,
+  Wand2,
 } from 'lucide-react';
 import { TagTemplate, ProductItem, FieldMapping } from '../types';
 import { downloadSampleExcel } from '../utils/excelParser';
@@ -51,6 +53,8 @@ interface NavbarProps {
   onOpenStoreSettings?: () => void;
   onOpenScanPrint?: () => void;
   onOpenQuickSearch?: () => void;
+  onOpenPromoFlyer?: () => void;
+  onOpenAutoRules?: () => void;
   printQueueCount?: number;
   onOpenPrintQueue?: () => void;
   theme: 'dark' | 'light';
@@ -78,6 +82,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenStoreSettings,
   onOpenScanPrint,
   onOpenQuickSearch,
+  onOpenPromoFlyer,
+  onOpenAutoRules,
   printQueueCount = 0,
   onOpenPrintQueue,
   theme,
@@ -381,21 +387,50 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <span>تحميل القالب (SVG)</span>
               </button>
 
+              {(onOpenPromoFlyer || onOpenAutoRules || onOpenStoreSettings) && (
+                <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+              )}
+
+              {onOpenPromoFlyer && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenPromoFlyer();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-700 dark:hover:text-rose-300 transition-colors"
+                >
+                  <ImageIcon className="w-4 h-4 text-rose-500" />
+                  <span>بوستر عروض الواتساب والسناب</span>
+                </button>
+              )}
+
+              {onOpenAutoRules && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenAutoRules();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-fuchsia-50 dark:hover:bg-fuchsia-950/50 hover:text-fuchsia-700 dark:hover:text-fuchsia-300 transition-colors"
+                >
+                  <Wand2 className="w-4 h-4 text-fuchsia-500" />
+                  <span>قواعد القوالب التلقائية</span>
+                </button>
+              )}
+
               {onOpenStoreSettings && (
-                <>
-                  <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      onOpenStoreSettings();
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-amber-950/50 hover:text-amber-700 dark:hover:text-amber-300 transition-colors"
-                  >
-                    <Store className="w-4 h-4 text-amber-500" />
-                    <span>هوية المتجر والنسخ الاحتياطي</span>
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenStoreSettings();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-amber-950/50 hover:text-amber-700 dark:hover:text-amber-300 transition-colors"
+                >
+                  <Store className="w-4 h-4 text-amber-500" />
+                  <span>هوية المتجر والسحابة والنسخ الاحتياطي</span>
+                </button>
               )}
             </div>
           )}

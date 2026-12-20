@@ -12,7 +12,15 @@ import {
 } from './saudiRiyalSymbol';
 import { getCachedStoreProfile } from './storage';
 
-const OPTIONAL_DYNAMIC_FIELDS = new Set(['old_price', 'discount_percentage']);
+const OPTIONAL_DYNAMIC_FIELDS = new Set([
+  'old_price',
+  'discount_percentage',
+  'price_per_kg',
+  'pack_weight_label',
+  'bundle_offer_text',
+  'unit_price_in_bundle',
+  'savings_amount',
+]);
 const OLD_PRICE_COLUMN_KEYWORDS = ['سابق', 'قبل', 'قديم', 'old', 'before', 'was', 'prev', 'original'];
 
 function isValidMappedColumnForField(field: string, fileColumn: string): boolean {
@@ -76,6 +84,11 @@ export function buildUpdatedProductPrices(
     oldPrice?: string;
     printQuantity?: number;
     productName?: string;
+    unit?: string;
+    packWeightGrams?: number | null;
+    pricePerKg?: string;
+    bundleQty?: number | null;
+    bundlePrice?: string;
   },
   mappings?: FieldMapping[]
 ): ProductItem {
@@ -118,6 +131,52 @@ export function buildUpdatedProductPrices(
   if (updates.printQuantity !== undefined) {
     updated.print_quantity = updates.printQuantity;
     updated.quantity = updates.printQuantity;
+  }
+  if (updates.unit !== undefined) {
+    syncAliasKeys('unit', updates.unit, ['الوحدة']);
+  }
+  if (updates.packWeightGrams !== undefined) {
+    if (updates.packWeightGrams && updates.packWeightGrams > 0) {
+      updated.pack_weight_grams = updates.packWeightGrams;
+      updated.pack_weight_label =
+        updates.packWeightGrams >= 1000 && updates.packWeightGrams % 1000 === 0
+          ? `${updates.packWeightGrams / 1000} كجم`
+          : `${updates.packWeightGrams} جم`;
+    } else {
+      delete updated.pack_weight_grams;
+      delete updated.pack_weight_label;
+    }
+  }
+  if (updates.pricePerKg !== undefined) {
+    if (updates.pricePerKg.trim()) {
+      updated.price_per_kg = updates.pricePerKg.trim();
+    } else {
+      delete updated.price_per_kg;
+    }
+  }
+  if (updates.bundleQty !== undefined || updates.bundlePrice !== undefined) {
+    const qty = updates.bundleQty !== undefined ? updates.bundleQty : Number(updated.bundle_qty || 0);
+    const bPriceStr = updates.bundlePrice !== undefined ? updates.bundlePrice : String(updated.bundle_price || '');
+    const bPrice = parseFloat(bPriceStr);
+    if (qty && qty > 1 && bPrice > 0) {
+      updated.bundle_qty = qty;
+      updated.bundle_price = bPriceStr.trim();
+      const unitLabel = String(updated.unit || updated['الوحدة'] || 'حبة').trim() || 'حبة';
+      updated.bundle_offer_text = `${qty} ${unitLabel} بـ ${bPriceStr.trim()}`;
+      updated.unit_price_in_bundle = (bPrice / qty).toFixed(2);
+      const singleP = parseFloat(String(updated.price ?? updated['السعر'] ?? 0));
+      if (singleP > 0 && singleP * qty > bPrice) {
+        updated.savings_amount = (singleP * qty - bPrice).toFixed(2);
+      } else {
+        delete updated.savings_amount;
+      }
+    } else {
+      delete updated.bundle_qty;
+      delete updated.bundle_price;
+      delete updated.bundle_offer_text;
+      delete updated.unit_price_in_bundle;
+      delete updated.savings_amount;
+    }
   }
 
   if (updates.price !== undefined || updates.oldPrice !== undefined) {
@@ -229,6 +288,50 @@ export function resolveElementText(
             getCachedStoreProfile().promoText ||
             ''
         );
+      } else if (fieldName === 'price_per_kg') {
+        if (item.price_per_kg) {
+          val = String(item.price_per_kg);
+        } else {
+          const grams = Number(item.pack_weight_grams || 0);
+          const curP = parseFloat(String(item.price ?? item['السعر'] ?? 0));
+          if (grams > 0 && curP > 0) {
+            val = ((curP / grams) * 1000).toFixed(2);
+          }
+        }
+      } else if (fieldName === 'pack_weight_label') {
+        if (item.pack_weight_label) {
+          val = String(item.pack_weight_label);
+        } else if (Number(item.pack_weight_grams || 0) > 0) {
+          const g = Number(item.pack_weight_grams);
+          val = g >= 1000 && g % 1000 === 0 ? `${g / 1000} كجم` : `${g} جم`;
+        }
+      } else if (fieldName === 'bundle_offer_text') {
+        if (item.bundle_offer_text) {
+          val = String(item.bundle_offer_text);
+        } else if (Number(item.bundle_qty || 0) > 1 && Number(item.bundle_price || 0) > 0) {
+          const unitLbl = String(item.unit || item['الوحدة'] || 'حبة').trim() || 'حبة';
+          val = `${item.bundle_qty} ${unitLbl} بـ ${item.bundle_price}`;
+        }
+      } else if (fieldName === 'unit_price_in_bundle') {
+        if (item.unit_price_in_bundle) {
+          val = String(item.unit_price_in_bundle);
+        } else if (Number(item.bundle_qty || 0) > 1 && Number(item.bundle_price || 0) > 0) {
+          val = (Number(item.bundle_price) / Number(item.bundle_qty)).toFixed(2);
+        }
+      } else if (fieldName === 'savings_amount') {
+        if (item.savings_amount) {
+          val = String(item.savings_amount);
+        } else {
+          const bQty = Number(item.bundle_qty || 0);
+          const bPrice = Number(item.bundle_price || 0);
+          const curP = parseFloat(String(item.price ?? item['السعر'] ?? 0));
+          const oldP = parseFloat(String(item.old_price ?? item['السعر السابق'] ?? 0));
+          if (bQty > 1 && bPrice > 0 && curP > 0 && curP * bQty > bPrice) {
+            val = (curP * bQty - bPrice).toFixed(2);
+          } else if (oldP > 0 && curP > 0 && oldP > curP) {
+            val = (oldP - curP).toFixed(2);
+          }
+        }
       }
     }
   }

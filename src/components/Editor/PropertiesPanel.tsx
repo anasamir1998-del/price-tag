@@ -527,6 +527,12 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                         <option value="discount_percentage">نسبة الخصم (Discount %)</option>
                         <option value="origin">بلد المنشأ (Origin)</option>
                         <option value="description">المواصفات والوصف (Description)</option>
+                        <option value="price_per_kg">سعر الكيلو للميزان (Price / Kg)</option>
+                        <option value="pack_weight_label">الوزن الصافي (250 جم / 500 جم)</option>
+                        <option value="bundle_offer_text">عرض الكميات (مثل: 3 حبات بـ 10)</option>
+                        <option value="unit_price_in_bundle">سعر الحبة داخل العرض</option>
+                        <option value="savings_amount">قيمة التوفير (بالريال)</option>
+                        <option value="promo_period">مدة / نهاية العرض</option>
                       </select>
 
                       <div className="grid grid-cols-2 gap-2 pt-1">
@@ -587,9 +593,9 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       onChange={(e) => updateElement({ barcodeType: e.target.value as any })}
                       className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
                     >
-                      <option value="code128">Code-128 (شامل للأرقام والحروف)</option>
-                      <option value="ean13">EAN-13 (سوبرماركت دولي 13 رقم)</option>
-                      <option value="ean8">EAN-8 (منتجات صغيرة 8 أرقام)</option>
+                      <option value="code128">Code-128 (مرن - يعرض الرقم كما هو بالضبط)</option>
+                      <option value="ean13">EAN-13 (13 رقم فقط - وبغيره يعرض كما هو)</option>
+                      <option value="ean8">EAN-8 (8 أرقام فقط - وبغيره يعرض كما هو)</option>
                       <option value="code39">Code-39 (صناعي)</option>
                       <option value="qrcode">QR Code (رمز استجابة سريعة)</option>
                     </select>
