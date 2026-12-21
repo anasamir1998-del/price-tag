@@ -668,190 +668,8 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
           )}
         </div>
 
-        {/* Modal Body: Table or Edit Form */}
+        {/* Modal Body: Products Table */}
         <div className="flex-1 overflow-y-auto p-6">
-          {/* Add / Edit Form Modal/Drawer */}
-          {(isAddingNew || editingProduct) && (
-            <form
-              onSubmit={handleSaveProduct}
-              className="mb-6 p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-brand-500/30 space-y-4 shadow-xl animate-fadeIn"
-            >
-              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
-                <h3 className="text-xs font-bold text-brand-600 dark:text-brand-300 flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-amber-500 dark:text-amber-400" />
-                  <span>{isAddingNew ? 'إضافة صنف جديد' : `تعديل صنف: ${editingProduct?.product_name || ''}`}</span>
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsAddingNew(false);
-                    setEditingProduct(null);
-                  }}
-                  className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-                >
-                  إلغاء
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 text-xs">
-                <div className="sm:col-span-2">
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">اسم المنتج *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="مثال: زيت زيتون بكر ممتاز 1 لتر"
-                    value={formData.product_name}
-                    onChange={(e) => setFormData({ ...formData, product_name: e.target.value })}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold flex items-center gap-1">
-                    <span>السعر الحالي (</span>
-                    <SaudiRiyalIcon />
-                    <span>) *</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="مثال: 34.50"
-                    value={formData.price}
-                    onChange={(e) => setFormData({ ...formData, price: e.target.value })}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white font-bold text-emerald-600 dark:text-emerald-400 focus:border-brand-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">السعر السابق (اختياري)</label>
-                  <input
-                    type="text"
-                    placeholder="مثال: 45.00"
-                    value={formData.old_price}
-                    onChange={(e) => setFormData({ ...formData, old_price: e.target.value })}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">
-                    سعر التكلفة 🔒 (خاص لا يُطبع)
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="اختياري لحساب هامش الربح"
-                    value={String(formData.cost_price ?? '')}
-                    onChange={(e) => setFormData({ ...formData, cost_price: e.target.value })}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white font-mono focus:border-brand-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">رقم الباركود</label>
-                  <div className="flex gap-1">
-                    <input
-                      type="text"
-                      placeholder="مثال: 6281001234567"
-                      value={formData.barcode}
-                      onChange={(e) => setFormData({ ...formData, barcode: e.target.value })}
-                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white font-mono focus:border-brand-500 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFormData({
-                          ...formData,
-                          barcode: `628${Math.floor(1000000000 + Math.random() * 9000000000)}`,
-                        })
-                      }
-                      className="px-2 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 rounded-lg border border-slate-300 dark:border-slate-700 text-[10px] text-slate-700 dark:text-slate-300 whitespace-nowrap"
-                      title="توليد باركود عشوائي"
-                    >
-                      توليد
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">الوحدة / الحجم</label>
-                  <input
-                    type="text"
-                    placeholder="مثال: حبة / كيس / كجم"
-                    value={formData.unit}
-                    onChange={(e) => setFormData({ ...formData, unit: e.target.value })}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">عدد الملصقات للطباعة</label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="999"
-                    value={formData.print_quantity}
-                    onChange={(e) => setFormData({ ...formData, print_quantity: Math.max(1, parseInt(e.target.value, 10) || 1) })}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white font-bold text-center focus:border-brand-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">القسم / التصنيف</label>
-                  <select
-                    value={formData.category}
-                    onChange={(e) => setFormData({ ...formData, category: e.target.value })}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
-                  >
-                    <option value="">-- اختر القسم --</option>
-                    <option value="سوبرماركت ومواد غذائية">🛒 سوبرماركت ومواد غذائية</option>
-                    <option value="مخبوزات وحلويات">🥐 مخبوزات وحلويات</option>
-                    <option value="خضار وفواكه طازجة">🥦 خضار وفواكه طازجة</option>
-                    <option value="لحوم ودواجن وأسماك">🥩 لحوم ودواجن وأسماك</option>
-                    <option value="إلكترونيات وأجهزة ذكية">📱 إلكترونيات وأجهزة ذكية</option>
-                    <option value="أزياء وملابس وأحذية">👕 أزياء وملابس وأحذية</option>
-                    <option value="صيدلية وعناية صحية">💊 صيدلية وعناية صحية</option>
-                    <option value="عطور وتجميل وعناية">🌸 عطور وتجميل وعناية</option>
-                    <option value="عروض وتخفيضات موسمية">🏷️ عروض وتخفيضات موسمية</option>
-                    <option value="ملصقات حرارية وطابعات باركود">🖨️ ملصقات حرارية وطابعات باركود</option>
-                    <option value="عام / أقسام أخرى">📦 عام / أقسام أخرى</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">بلد المنشأ</label>
-                  <input
-                    type="text"
-                    placeholder="مثال: السعودية"
-                    value={formData.origin}
-                    onChange={(e) => setFormData({ ...formData, origin: e.target.value })}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsAddingNew(false);
-                    setEditingProduct(null);
-                  }}
-                  className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold"
-                >
-                  إلغاء
-                </button>
-                <button
-                  type="submit"
-                  className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-md shadow-emerald-600/30"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>حفظ الصنف</span>
-                </button>
-              </div>
-            </form>
-          )}
-
           {/* Products List Table */}
           {products.length === 0 ? (
             <div className="py-16 text-center space-y-4">
@@ -1157,6 +975,238 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Floating Add / Edit Product Modal Overlay */}
+      {(isAddingNew || editingProduct) && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-5 bg-slate-950/70 backdrop-blur-sm animate-fadeIn"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setIsAddingNew(false);
+              setEditingProduct(null);
+            }
+          }}
+        >
+          <form
+            onSubmit={handleSaveProduct}
+            className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+          >
+            {/* Floating Form Header */}
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950/70">
+              <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2 truncate">
+                <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
+                <span className="truncate">
+                  {isAddingNew ? 'إضافة صنف جديد' : `تعديل صنف: ${editingProduct?.product_name || ''}`}
+                </span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsAddingNew(false);
+                  setEditingProduct(null);
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                title="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Floating Form Body */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5 text-xs">
+                <div className="sm:col-span-2">
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">اسم المنتج *</label>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    placeholder="مثال: زيت زيتون بكر ممتاز 1 لتر"
+                    value={formData.product_name}
+                    onChange={(e) => setFormData({ ...formData, product_name: e.target.value })}
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold flex items-center gap-1">
+                    <span>السعر الحالي (</span>
+                    <SaudiRiyalIcon />
+                    <span>) *</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    inputMode="decimal"
+                    placeholder="مثال: 34.50"
+                    value={formData.price}
+                    onChange={(e) => setFormData({ ...formData, price: e.target.value })}
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-bold text-emerald-600 dark:text-emerald-400 focus:border-brand-500 focus:outline-none text-center font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">السعر السابق (اختياري)</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="مثال: 45.00"
+                    value={formData.old_price}
+                    onChange={(e) => setFormData({ ...formData, old_price: e.target.value })}
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">
+                    سعر التكلفة 🔒 (خاص لا يُطبع)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="اختياري لحساب هامش الربح"
+                    value={String(formData.cost_price ?? '')}
+                    onChange={(e) => setFormData({ ...formData, cost_price: e.target.value })}
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-mono focus:border-brand-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">رقم الباركود</label>
+                  <div className="flex gap-1">
+                    <input
+                      type="text"
+                      placeholder="مثال: 6281001234567"
+                      value={formData.barcode}
+                      onChange={(e) => setFormData({ ...formData, barcode: e.target.value })}
+                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-mono focus:border-brand-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormData({
+                          ...formData,
+                          barcode: `628${Math.floor(1000000000 + Math.random() * 9000000000)}`,
+                        })
+                      }
+                      className="px-2.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 rounded-xl border border-slate-300 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                      title="توليد باركود عشوائي"
+                    >
+                      توليد
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">الوحدة / الحجم</label>
+                  <input
+                    type="text"
+                    placeholder="مثال: حبة / كيس / كجم"
+                    value={formData.unit}
+                    onChange={(e) => setFormData({ ...formData, unit: e.target.value })}
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">عدد الملصقات للطباعة</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="999"
+                    value={formData.print_quantity}
+                    onChange={(e) =>
+                      setFormData({ ...formData, print_quantity: Math.max(1, parseInt(e.target.value, 10) || 1) })
+                    }
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-bold text-center focus:border-brand-500 focus:outline-none font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">القسم / التصنيف</label>
+                  <select
+                    value={formData.category}
+                    onChange={(e) => setFormData({ ...formData, category: e.target.value })}
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
+                  >
+                    <option value="">-- اختر القسم --</option>
+                    <option value="سوبرماركت ومواد غذائية">🛒 سوبرماركت ومواد غذائية</option>
+                    <option value="مخبوزات وحلويات">🥐 مخبوزات وحلويات</option>
+                    <option value="خضار وفواكه طازجة">🥦 خضار وفواكه طازجة</option>
+                    <option value="لحوم ودواجن وأسماك">🥩 لحوم ودواجن وأسماك</option>
+                    <option value="إلكترونيات وأجهزة ذكية">📱 إلكترونيات وأجهزة ذكية</option>
+                    <option value="أزياء وملابس وأحذية">👕 أزياء وملابس وأحذية</option>
+                    <option value="صيدلية وعناية صحية">💊 صيدلية وعناية صحية</option>
+                    <option value="عطور وتجميل وعناية">🌸 عطور وتجميل وعناية</option>
+                    <option value="عروض وتخفيضات موسمية">🏷️ عروض وتخفيضات موسمية</option>
+                    <option value="ملصقات حرارية وطابعات باركود">🖨️ ملصقات حرارية وطابعات باركود</option>
+                    <option value="عام / أقسام أخرى">📦 عام / أقسام أخرى</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">بلد المنشأ</label>
+                  <input
+                    type="text"
+                    placeholder="مثال: السعودية"
+                    value={formData.origin}
+                    onChange={(e) => setFormData({ ...formData, origin: e.target.value })}
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Live Margin Feedback when Cost is filled */}
+              {(() => {
+                const sell = parseFloat(String(formData.price ?? ''));
+                const cost = parseFloat(String(formData.cost_price ?? ''));
+                if (!isNaN(sell) && sell > 0 && !isNaN(cost) && cost > 0) {
+                  const diff = sell - cost;
+                  const pct = (diff / sell) * 100;
+                  return (
+                    <div
+                      className={`p-2.5 rounded-xl text-xs font-bold flex items-center justify-between border ${
+                        diff < 0
+                          ? 'bg-rose-500/15 border-rose-500 text-rose-700 dark:text-rose-300'
+                          : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      <span>
+                        {diff < 0
+                          ? `⚠️ تحذير: السعر أقل من التكلفة بخسارة ${Math.abs(diff).toFixed(2)} ر.س`
+                          : `✅ صافي الربح المتوقع: +${diff.toFixed(2)} ر.س`}
+                      </span>
+                      <span className="font-mono">{pct.toFixed(1)}%</span>
+                    </div>
+                  );
+                }
+                return null;
+              })()}
+            </div>
+
+            {/* Floating Form Footer */}
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsAddingNew(false);
+                  setEditingProduct(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-md shadow-emerald-600/30"
+              >
+                <Save className="w-4 h-4" />
+                <span>حفظ الصنف</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };
