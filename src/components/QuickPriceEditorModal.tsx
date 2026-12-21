@@ -31,13 +31,10 @@ import { ProductItem, TagTemplate, FieldMapping } from '../types';
 import { getCategoryById } from '../data/categories';
 import {
   buildUpdatedProductPrices,
-  resolveElementText,
-  shouldRenderTagElement,
+  renderTagToCanvas,
   withOldPriceVisibility,
 } from '../utils/tagRenderer';
-import { generateBarcodeDataUrl } from '../utils/barcodeGenerator';
-import { mmToPx, SCREEN_DPI } from '../utils/dimensions';
-import { renderTextWithSaudiRiyal, SaudiRiyalIcon } from './SaudiRiyalIcon';
+import { SaudiRiyalIcon } from './SaudiRiyalIcon';
 
 interface QuickPriceEditorModalProps {
   isOpen: boolean;
@@ -98,7 +95,7 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
     onUpdateTemplate?.(withOldPriceVisibility(template, checked));
   };
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [barcodeImages, setBarcodeImages] = useState<Record<string, string>>({});
+  const [livePreviewUrl, setLivePreviewUrl] = useState<string>('');
   const [isSavedRecently, setIsSavedRecently] = useState<boolean>(false);
   const [mobileTab, setMobileTab] = useState<'editor' | 'preview'>('editor');
 
@@ -172,34 +169,24 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
     }
   }, [currentIndex, currentProduct]);
 
-  // Pre-generate Barcodes for the active preview card
+  // Render exact WYSIWYG preview matching final print output at responsive size
   useEffect(() => {
+    if (!isOpen || !currentProduct) return;
     let isMounted = true;
-    const generateCodes = async () => {
-      if (!currentProduct) return;
-      const imgs: Record<string, string> = {};
-      for (const el of template.elements) {
-        if (el.type === 'barcode' || el.type === 'qrcode') {
-          const codeVal = resolveElementText(el, currentProduct, mappings) || '628100123456';
-          try {
-            const url = await generateBarcodeDataUrl(codeVal, el.barcodeType || 'code128', {
-              includeText: el.includeBarcodeText ?? true,
-              color: el.barcodeColor || '#000000',
-              bgColor: el.barcodeBgColor || 'transparent',
-            });
-            imgs[el.id] = url;
-          } catch (e) {}
+    const timer = window.setTimeout(async () => {
+      try {
+        const canvas = await renderTagToCanvas(previewTemplate, currentProduct, mappings, 150);
+        if (isMounted) {
+          setLivePreviewUrl(canvas.toDataURL('image/png'));
         }
-      }
-      if (isMounted) {
-        setBarcodeImages(imgs);
-      }
-    };
-    generateCodes();
+      } catch (e) {}
+    }, 40);
+
     return () => {
       isMounted = false;
+      window.clearTimeout(timer);
     };
-  }, [template.elements, currentProduct, mappings]);
+  }, [isOpen, previewTemplate, currentProduct, mappings]);
 
   // Play pleasant beep & vibrate on barcode detection
   const playBeepSound = () => {
@@ -548,8 +535,6 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
   };
 
   const catInfo = getCategoryById(currentProduct.category_id || currentProduct.category);
-  const canvasWidthPx = mmToPx(template.widthMm, SCREEN_DPI);
-  const canvasHeightPx = mmToPx(template.heightMm, SCREEN_DPI);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-md animate-fadeIn">
@@ -1304,196 +1289,17 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
               </span>
             </div>
 
-            {/* Sticker Visual Canvas Mockup */}
-            <div className="relative p-2 bg-slate-200/50 dark:bg-slate-900/80 rounded-2xl border border-slate-300 dark:border-slate-800 shadow-inner flex items-center justify-center max-w-full overflow-hidden">
-              <div
-                style={{
-                  width: `${canvasWidthPx}px`,
-                  height: `${canvasHeightPx}px`,
-                  backgroundColor: template.backgroundColor || '#ffffff',
-                  borderRadius: `${template.borderRadius ? mmToPx(template.borderRadius, SCREEN_DPI) : 0}px`,
-                  border: template.borderWidth
-                    ? `${mmToPx(template.borderWidth, SCREEN_DPI)}px solid ${template.borderColor || '#000000'}`
-                    : '1px solid #cbd5e1',
-                  transform: 'scale(1.1)',
-                  transformOrigin: 'center center',
-                }}
-                className="relative overflow-hidden shadow-xl"
-              >
-                {/* Background Watermark Image if present */}
-                {template.backgroundImage && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      left: `${(1 - (template.watermarkScale ?? 0.7)) * 50}%`,
-                      top: `${(1 - (template.watermarkScale ?? 0.7)) * 50}%`,
-                      width: `${(template.watermarkScale ?? 0.7) * 100}%`,
-                      height: `${(template.watermarkScale ?? 0.7) * 100}%`,
-                      backgroundImage: `url(${template.backgroundImage})`,
-                      backgroundPosition: 'center',
-                      backgroundRepeat: 'no-repeat',
-                      backgroundSize: 'contain',
-                      opacity: template.watermarkOpacity !== undefined ? template.watermarkOpacity : 0.15,
-                      pointerEvents: 'none',
-                      zIndex: 0,
-                    }}
-                  />
-                )}
-
-                {/* Elements on Canvas */}
-                {previewTemplate.elements
-                  .filter((el) => shouldRenderTagElement(el, previewTemplate, currentProduct, mappings))
-                  .sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0))
-                  .map((el) => {
-                    const leftPx = mmToPx(el.left, SCREEN_DPI);
-                    const topPx = mmToPx(el.top, SCREEN_DPI);
-                    const widthPx = mmToPx(el.width, SCREEN_DPI);
-                    const heightPx = mmToPx(el.height, SCREEN_DPI);
-
-                    return (
-                      <div
-                        key={el.id}
-                        style={{
-                          position: 'absolute',
-                          left: `${leftPx}px`,
-                          top: `${topPx}px`,
-                          width: `${widthPx}px`,
-                          height: `${heightPx}px`,
-                          zIndex: el.zIndex || 1,
-                          opacity: el.opacity ?? 1,
-                          transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
-                        }}
-                        className="select-none pointer-events-none"
-                      >
-                        {el.type === 'text' || el.type === 'price' ? (
-                          <div
-                            style={{
-                              width: '100%',
-                              height: '100%',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent:
-                                el.textAlign === 'center'
-                                  ? 'center'
-                                  : el.textAlign === 'left'
-                                  ? 'flex-start'
-                                  : 'flex-end',
-                              backgroundColor: el.fillColor && el.fillColor !== 'transparent' ? el.fillColor : undefined,
-                              border: el.borderWidth ? `${mmToPx(el.borderWidth, SCREEN_DPI)}px solid ${el.borderColor || '#000'}` : undefined,
-                              borderRadius: el.borderRadius ? `${mmToPx(el.borderRadius, SCREEN_DPI)}px` : undefined,
-                              fontFamily: el.fontFamily || 'Tajawal, sans-serif',
-                              fontSize: `${(el.fontSize || 12) * 0.85}px`,
-                              fontWeight: el.fontWeight || 'normal',
-                              color: el.textColor || '#0f172a',
-                              textDecoration: el.textDecoration || 'none',
-                              lineHeight: 1.1,
-                              whiteSpace: 'nowrap',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              direction: 'rtl',
-                              padding: '0 2px',
-                            }}
-                          >
-                            <span className="truncate">
-                              {renderTextWithSaudiRiyal(resolveElementText(el, currentProduct, mappings))}
-                            </span>
-                          </div>
-                        ) : el.type === 'badge' ? (
-                          <div
-                            style={{
-                              width: '100%',
-                              height: '100%',
-                              backgroundColor: el.fillColor || '#ef4444',
-                              color: el.textColor || '#ffffff',
-                              borderRadius: el.borderRadius ? `${mmToPx(el.borderRadius, SCREEN_DPI)}px` : '4px',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              fontSize: `${(el.fontSize || 10) * 0.85}px`,
-                              fontWeight: el.fontWeight || 'bold',
-                              fontFamily: el.fontFamily || 'Tajawal, sans-serif',
-                            }}
-                          >
-                            {el.text}
-                          </div>
-                        ) : el.type === 'shape' ? (
-                          <div
-                            style={{
-                              width: '100%',
-                              height: '100%',
-                              backgroundColor: el.fillColor || '#f1f5f9',
-                              border: el.borderWidth ? `${mmToPx(el.borderWidth, SCREEN_DPI)}px solid ${el.borderColor || '#000'}` : undefined,
-                              borderRadius:
-                                el.shapeType === 'circle'
-                                  ? '9999px'
-                                  : el.borderRadius
-                                  ? `${mmToPx(el.borderRadius, SCREEN_DPI)}px`
-                                  : '0px',
-                            }}
-                          />
-                        ) : el.type === 'line' ? (
-                          <div
-                            style={{
-                              width: '100%',
-                              height: `${mmToPx(el.borderWidth || 0.5, SCREEN_DPI)}px`,
-                              backgroundColor: el.borderColor || '#cbd5e1',
-                              margin: 'auto 0',
-                            }}
-                          />
-                        ) : el.type === 'barcode' || el.type === 'qrcode' ? (
-                          <div
-                            style={{
-                              width: '100%',
-                              height: '100%',
-                              backgroundColor: el.barcodeBgColor || (el.fillColor === 'transparent' ? 'transparent' : (el.fillColor || 'transparent')),
-                              borderRadius: el.borderRadius ? `${mmToPx(el.borderRadius, SCREEN_DPI)}px` : undefined,
-                              border: el.borderWidth ? `${mmToPx(el.borderWidth, SCREEN_DPI)}px solid ${el.borderColor || '#000'}` : undefined,
-                            }}
-                            className="flex items-center justify-center overflow-hidden"
-                          >
-                            {barcodeImages[el.id] ? (
-                              <img
-                                src={barcodeImages[el.id]}
-                                alt="Barcode"
-                                className="w-full h-full object-contain pointer-events-none"
-                              />
-                            ) : (
-                              <div className="text-[8px] text-slate-400 font-mono">Barcode...</div>
-                            )}
-                          </div>
-                        ) : el.type === 'image' ? (
-                          <div
-                            style={{
-                              width: '100%',
-                              height: '100%',
-                              borderRadius: el.borderRadius ? `${mmToPx(el.borderRadius, SCREEN_DPI)}px` : undefined,
-                              border: el.borderWidth ? `${mmToPx(el.borderWidth, SCREEN_DPI)}px solid ${el.borderColor || '#000'}` : undefined,
-                              backgroundColor: el.fillColor && el.fillColor !== 'transparent' ? el.fillColor : undefined,
-                              overflow: 'hidden',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                            }}
-                          >
-                            {el.imageUrl ? (
-                              <img
-                                src={el.imageUrl}
-                                alt={el.name || 'شعار'}
-                                style={{
-                                  width: '100%',
-                                  height: '100%',
-                                  objectFit: el.imageFit || 'contain',
-                                }}
-                              />
-                            ) : (
-                              <div className="text-[9px] text-slate-400 font-bold">🖼️ شعار</div>
-                            )}
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-              </div>
+            {/* Sticker Visual Canvas Mockup (Auto-fits any card or A4 size cleanly without clipping) */}
+            <div className="w-full p-3 bg-slate-200/60 dark:bg-slate-900/80 rounded-2xl border border-slate-300 dark:border-slate-800 shadow-inner flex items-center justify-center overflow-hidden min-h-[220px]">
+              {livePreviewUrl ? (
+                <img
+                  src={livePreviewUrl}
+                  alt="معاينة الملصق"
+                  className="max-w-full max-h-[340px] sm:max-h-[430px] w-auto h-auto object-contain rounded-lg shadow-xl border border-slate-200 dark:border-slate-700 bg-white"
+                />
+              ) : (
+                <div className="text-xs text-slate-400">جاري تجهيز المعاينة...</div>
+              )}
             </div>
 
             <div className="mt-3 text-center">
