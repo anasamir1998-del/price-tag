@@ -116,6 +116,8 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
   // Form State
   const [currentPrice, setCurrentPrice] = useState<string>('');
   const [oldPrice, setOldPrice] = useState<string>('');
+  const [costPrice, setCostPrice] = useState<string>('');
+  const [minMarginPct, setMinMarginPct] = useState<number>(5);
   const [printQuantity, setPrintQuantity] = useState<number>(1);
   const [discountBadge, setDiscountBadge] = useState<string>('');
   const [extraToolTab, setExtraToolTab] = useState<'none' | 'weight' | 'bundle'>('none');
@@ -139,6 +141,10 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
       const pPrice = currentProduct.price !== undefined ? currentProduct.price : (currentProduct['السعر'] ?? '');
       const pOldPrice =
         currentProduct.old_price !== undefined ? currentProduct.old_price : (currentProduct['السعر السابق'] ?? '');
+      const pCostPrice =
+        currentProduct.cost_price !== undefined
+          ? currentProduct.cost_price
+          : (currentProduct['سعر التكلفة'] ?? currentProduct['التكلفة'] ?? '');
       const pQty =
         currentProduct.print_quantity !== undefined
           ? currentProduct.print_quantity
@@ -146,6 +152,7 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
 
       setCurrentPrice(String(pPrice));
       setOldPrice(String(pOldPrice));
+      setCostPrice(String(pCostPrice));
       setPrintQuantity(Math.max(1, Number(pQty) || 1));
 
       // Calculate discount
@@ -435,15 +442,16 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
   if (!isOpen || !currentProduct) return null;
 
   // Handle Price Changes & Auto Discount Calc
-  const handlePriceUpdate = (newPrice: string, newOldPrice: string, newQty: number) => {
+  const handlePriceUpdate = (newPrice: string, newOldPrice: string, newQty: number, newCost = costPrice) => {
     const priceChanged = newPrice !== currentPrice || newOldPrice !== oldPrice;
     setCurrentPrice(newPrice);
     setOldPrice(newOldPrice);
+    setCostPrice(newCost);
     setPrintQuantity(newQty);
 
     const updated = buildUpdatedProductPrices(
       currentProduct,
-      { price: newPrice, oldPrice: newOldPrice, printQuantity: newQty },
+      { price: newPrice, oldPrice: newOldPrice, costPrice: newCost, printQuantity: newQty },
       mappings
     );
     setDiscountBadge(String(updated.discount_percentage || ''));
@@ -967,6 +975,81 @@ export const QuickPriceEditorModal: React.FC<QuickPriceEditorModalProps> = ({
                   ))}
                 </div>
               </div>
+
+              {/* Cost Price & Live Profit Margin Guard */}
+              {(() => {
+                const sellNum = parseFloat(currentPrice);
+                const costNum = parseFloat(costPrice);
+                const hasMargin = !isNaN(sellNum) && sellNum > 0 && !isNaN(costNum) && costNum > 0;
+                const profit = hasMargin ? sellNum - costNum : 0;
+                const marginPct = hasMargin ? (profit / sellNum) * 100 : 0;
+                const isLoss = hasMargin && profit < 0;
+                const isLowMargin = hasMargin && !isLoss && marginPct < minMarginPct;
+
+                return (
+                  <div
+                    className={`p-2.5 rounded-xl border space-y-2 transition-colors ${
+                      isLoss
+                        ? 'bg-rose-500/15 border-rose-500 text-rose-800 dark:text-rose-200'
+                        : isLowMargin
+                          ? 'bg-amber-500/15 border-amber-500/60 text-amber-800 dark:text-amber-200'
+                          : 'bg-white/80 dark:bg-slate-900/70 border-slate-200 dark:border-slate-800'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          🔒 التكلفة:
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={costPrice}
+                          onChange={(e) => handlePriceUpdate(currentPrice, oldPrice, printQuantity, e.target.value)}
+                          placeholder="اختياري"
+                          className="w-24 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-mono font-bold text-center text-slate-900 dark:text-white outline-none focus:border-brand-500"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                        <span>الحد الأدنى للربح:</span>
+                        <input
+                          type="number"
+                          min="0"
+                          max="80"
+                          value={minMarginPct}
+                          onChange={(e) => setMinMarginPct(Math.max(0, Number(e.target.value) || 0))}
+                          className="w-11 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-1 py-0.5 text-center font-mono font-bold text-slate-800 dark:text-white"
+                        />
+                        <span>%</span>
+                      </div>
+                    </div>
+
+                    {hasMargin && (
+                      <div className="flex items-center justify-between text-xs font-bold pt-1 border-t border-black/10 dark:border-white/10">
+                        <span>
+                          {isLoss
+                            ? `⚠️ تحذير خسارة: البيع أقل من التكلفة بـ ${Math.abs(profit).toFixed(2)} ر.س!`
+                            : isLowMargin
+                              ? `⚠️ هامش ربح منخفض (${marginPct.toFixed(1)}% أقل من ${minMarginPct}%)`
+                              : `✅ صافي الربح: +${profit.toFixed(2)} ر.س`}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md font-mono text-[11px] ${
+                            isLoss
+                              ? 'bg-rose-600 text-white'
+                              : isLowMargin
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {marginPct.toFixed(1)}%
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Optional Old Price Print Toggle */}
               <label className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 cursor-pointer select-none">

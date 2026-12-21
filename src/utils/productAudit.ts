@@ -4,6 +4,7 @@ import { buildUpdatedProductPrices } from './tagRenderer';
 export interface ProductAuditFlags {
   zeroPrice: boolean;
   priceAboveOld: boolean;
+  belowCost: boolean;
   missingBarcode: boolean;
   hasAnyIssue: boolean;
 }
@@ -11,6 +12,7 @@ export interface ProductAuditFlags {
 export interface CatalogAuditSummary {
   zeroPriceIds: Set<string>;
   priceAboveOldIds: Set<string>;
+  belowCostIds: Set<string>;
   missingBarcodeIds: Set<string>;
   allIssueIds: Set<string>;
   totalWithIssues: number;
@@ -19,7 +21,7 @@ export interface CatalogAuditSummary {
 
 function resolveRawField(
   item: ProductItem,
-  field: 'price' | 'old_price' | 'barcode',
+  field: 'price' | 'old_price' | 'cost_price' | 'barcode',
   mappings?: FieldMapping[]
 ): string {
   if (item[field] !== undefined && item[field] !== null && String(item[field]).trim() !== '') {
@@ -34,6 +36,9 @@ function resolveRawField(
   }
   if (field === 'old_price') {
     return String(item['السعر السابق'] ?? item['السعر قبل الخصم'] ?? '').trim();
+  }
+  if (field === 'cost_price') {
+    return String(item['سعر التكلفة'] ?? item['التكلفة'] ?? item['سعر الشراء'] ?? '').trim();
   }
   return String(item['الباركود'] ?? item['كود'] ?? '').trim();
 }
@@ -50,6 +55,7 @@ export function auditProductsCatalog(
 ): CatalogAuditSummary {
   const zeroPriceIds = new Set<string>();
   const priceAboveOldIds = new Set<string>();
+  const belowCostIds = new Set<string>();
   const missingBarcodeIds = new Set<string>();
   const allIssueIds = new Set<string>();
   const byProductId = new Map<string, ProductAuditFlags>();
@@ -60,29 +66,35 @@ export function auditProductsCatalog(
 
     const rawPrice = resolveRawField(p, 'price', mappings);
     const rawOldPrice = resolveRawField(p, 'old_price', mappings);
+    const rawCost = resolveRawField(p, 'cost_price', mappings);
     const rawBarcode = resolveRawField(p, 'barcode', mappings);
 
     const priceNum = parseNumericPrice(rawPrice);
     const oldPriceNum = parseNumericPrice(rawOldPrice);
+    const costNum = parseNumericPrice(rawCost);
 
     const zeroPrice = !rawPrice || isNaN(priceNum) || priceNum <= 0;
     const priceAboveOld =
       Boolean(rawOldPrice) && !isNaN(oldPriceNum) && oldPriceNum > 0 && !isNaN(priceNum) && priceNum >= oldPriceNum;
+    const belowCost =
+      Boolean(rawCost) && !isNaN(costNum) && costNum > 0 && !isNaN(priceNum) && priceNum < costNum;
     const missingBarcode = !rawBarcode;
-    const hasAnyIssue = zeroPrice || priceAboveOld || missingBarcode;
+    const hasAnyIssue = zeroPrice || priceAboveOld || belowCost || missingBarcode;
 
     if (hasAnyIssue) {
       allIssueIds.add(p.id);
       if (zeroPrice) zeroPriceIds.add(p.id);
       if (priceAboveOld) priceAboveOldIds.add(p.id);
+      if (belowCost) belowCostIds.add(p.id);
       if (missingBarcode) missingBarcodeIds.add(p.id);
-      byProductId.set(p.id, { zeroPrice, priceAboveOld, missingBarcode, hasAnyIssue });
+      byProductId.set(p.id, { zeroPrice, priceAboveOld, belowCost, missingBarcode, hasAnyIssue });
     }
   }
 
   return {
     zeroPriceIds,
     priceAboveOldIds,
+    belowCostIds,
     missingBarcodeIds,
     allIssueIds,
     totalWithIssues: allIssueIds.size,

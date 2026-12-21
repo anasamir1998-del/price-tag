@@ -76,6 +76,7 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
     product_name: '',
     price: '',
     old_price: '',
+    cost_price: '',
     barcode: '',
     unit: 'حبة',
     print_quantity: 1,
@@ -92,6 +93,7 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
       product_name: '',
       price: '',
       old_price: '',
+      cost_price: '',
       barcode: `628${Math.floor(1000000000 + Math.random() * 9000000000)}`,
       unit: 'حبة',
       print_quantity: 1,
@@ -107,6 +109,7 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
       product_name: product.product_name || product['اسم المنتج'] || '',
       price: product.price || product['السعر'] || '',
       old_price: product.old_price || product['السعر السابق'] || '',
+      cost_price: product.cost_price ?? product['سعر التكلفة'] ?? product['التكلفة'] ?? '',
       barcode: product.barcode || product['الباركود'] || '',
       unit: product.unit || product['الوحدة'] || 'حبة',
       print_quantity: product.print_quantity || product.quantity || 1,
@@ -133,6 +136,7 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
         product_name: formData.product_name.trim(),
         price: formData.price || '0.00',
         old_price: formData.old_price || '',
+        cost_price: formData.cost_price !== undefined ? String(formData.cost_price) : '',
         barcode: formData.barcode || '',
         unit: formData.unit || 'حبة',
         print_quantity: Math.max(1, Number(formData.print_quantity) || 1),
@@ -151,6 +155,7 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
             productName: formData.product_name?.trim() || '',
             price: formData.price || '',
             oldPrice: formData.old_price || '',
+            costPrice: formData.cost_price !== undefined ? String(formData.cost_price) : '',
             printQuantity: Math.max(1, Number(formData.print_quantity) || 1),
           },
           mappings
@@ -729,6 +734,20 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
                 </div>
 
                 <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">
+                    سعر التكلفة 🔒 (خاص لا يُطبع)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="اختياري لحساب هامش الربح"
+                    value={String(formData.cost_price ?? '')}
+                    onChange={(e) => setFormData({ ...formData, cost_price: e.target.value })}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white font-mono focus:border-brand-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
                   <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">رقم الباركود</label>
                   <div className="flex gap-1">
                     <input
@@ -945,6 +964,11 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
                               {issueFlags.zeroPrice && (
                                 <span className="px-1.5 py-0.2 rounded bg-rose-500/15 text-rose-600 dark:text-rose-300">
                                   سعر صفر/ناقص
+                                </span>
+                              )}
+                              {issueFlags.belowCost && (
+                                <span className="px-1.5 py-0.2 rounded bg-rose-600 text-white">
+                                  خسارة: أقل من التكلفة!
                                 </span>
                               )}
                               {issueFlags.priceAboveOld && (

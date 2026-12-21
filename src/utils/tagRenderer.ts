@@ -82,6 +82,7 @@ export function buildUpdatedProductPrices(
   updates: {
     price?: string;
     oldPrice?: string;
+    costPrice?: string;
     printQuantity?: number;
     productName?: string;
     unit?: string;
@@ -127,6 +128,9 @@ export function buildUpdatedProductPrices(
     if (String(updates.oldPrice).trim() !== prevOldPrice) {
       updated.priceUpdatedAt = new Date().toISOString();
     }
+  }
+  if (updates.costPrice !== undefined) {
+    syncAliasKeys('cost_price', updates.costPrice, ['سعر التكلفة', 'التكلفة', 'سعر الشراء']);
   }
   if (updates.printQuantity !== undefined) {
     updated.print_quantity = updates.printQuantity;

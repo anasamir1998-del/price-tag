@@ -401,7 +401,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-700 dark:hover:text-rose-300 transition-colors"
                 >
                   <ImageIcon className="w-4 h-4 text-rose-500" />
-                  <span>بوستر عروض الواتساب والسناب</span>
+                  <span>بوستر ومجلة العروض (PNG / PDF)</span>
                 </button>
               )}
 

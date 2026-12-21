@@ -29,6 +29,7 @@ const BASE_CATALOG_FIELDS = [
   'product_name',
   'price',
   'old_price',
+  'cost_price',
   'barcode',
   'unit',
   'category',
@@ -132,6 +133,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
     product_name: 'اسم المنتج (product_name)',
     price: 'السعر الحالي (price)',
     old_price: 'السعر السابق (old_price)',
+    cost_price: 'سعر التكلفة - خاص لا يُطبع (cost_price)',
     barcode: 'الباركود (barcode)',
     unit: 'الوحدة / الحجم (unit)',
     print_quantity: 'عدد النسخ / الكمية (print_quantity)',
@@ -236,6 +238,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
     const nameCol = getCol('product_name');
     const priceCol = getCol('price');
     const oldPriceCol = getCol('old_price');
+    const costCol = getCol('cost_price');
     const barcodeCol = getCol('barcode');
     const unitCol = getCol('unit');
     const catCol = getCol('category');
@@ -304,6 +307,12 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
         product_name: resolvedName,
         price: resolvedPrice,
         old_price: resolvedOldPrice,
+        cost_price:
+          (costCol ? p[costCol] : undefined) ??
+          p.cost_price ??
+          p['سعر التكلفة'] ??
+          p['التكلفة'] ??
+          '',
         barcode: resolvedBarcode,
         unit: (unitCol ? p[unitCol] : undefined) ?? p.unit ?? p['الوحدة'] ?? '',
         category: (catCol ? p[catCol] : undefined) ?? p.category ?? p['القسم'] ?? '',

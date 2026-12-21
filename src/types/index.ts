@@ -212,6 +212,7 @@ export interface ProductItem {
   id: string;
   category?: string;
   category_id?: CategoryType;
+  cost_price?: string | number;
   quantity?: number;
   print_quantity?: number;
   priceUpdatedAt?: string;

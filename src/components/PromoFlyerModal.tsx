@@ -11,10 +11,22 @@ import {
   Trash2,
   Plus,
   Image as ImageIcon,
+  BookOpen,
+  FileDown,
+  ChevronRight,
+  ChevronLeft,
+  Loader2,
 } from 'lucide-react';
 import { FieldMapping, ProductItem, StoreProfile } from '../types';
 import { loadStoreProfileFromStorage, saveStoreProfileToStorage } from '../utils/storage';
 import { extractBrandPaletteFromImage } from '../utils/brandPalette';
+import { downloadFile } from '../utils/fileDownloader';
+import {
+  buildBookletSectionPages,
+  exportBookletPdf,
+  renderBookletCoverCanvas,
+  renderBookletSectionCanvas,
+} from '../utils/bookletPdfExporter';
 import {
   copyPromoFlyerToClipboard,
   downloadPromoFlyerPng,
@@ -52,8 +64,15 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
   printQueue,
 }) => {
   const [storeProfile, setStoreProfile] = useState<StoreProfile>(() => loadStoreProfileFromStorage());
+  const [exportMode, setExportMode] = useState<'flyer' | 'booklet'>('flyer');
   const [layout, setLayout] = useState<FlyerLayout>('square');
   const [themeId, setThemeId] = useState<FlyerThemeId>('red_promo');
+  const [includeCover, setIncludeCover] = useState<boolean>(true);
+  const [groupByCategory, setGroupByCategory] = useState<boolean>(true);
+  const [cardsPerPage, setCardsPerPage] = useState<6 | 8>(6);
+  const [bookletPreviewPage, setBookletPreviewPage] = useState<number>(0);
+  const [pdfExporting, setPdfExporting] = useState<boolean>(false);
+  const [pdfProgress, setPdfProgress] = useState<{ cur: number; total: number }>({ cur: 0, total: 0 });
 
   useEffect(() => {
     if (!isOpen) return;
@@ -136,34 +155,118 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
     return out;
   }, [searchQuery, products]);
 
-  // Live preview render
+  const effectiveProducts = useMemo(
+    () => (selectedProducts.length > 0 ? selectedProducts : products.slice(0, exportMode === 'booklet' ? 12 : 4)),
+    [selectedProducts, products, exportMode]
+  );
+
+  const bookletSections = useMemo(
+    () =>
+      buildBookletSectionPages(effectiveProducts, {
+        groupByCategory,
+        cardsPerPage,
+        mappings,
+      }),
+    [effectiveProducts, groupByCategory, cardsPerPage, mappings]
+  );
+
+  const totalBookletPages = (includeCover ? 1 : 0) + Math.max(1, bookletSections.length);
+
+  useEffect(() => {
+    setBookletPreviewPage((p) => Math.max(0, Math.min(p, totalBookletPages - 1)));
+  }, [totalBookletPages]);
+
+  // Live preview render (single flyer OR active booklet page)
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
-    renderPromoFlyerToCanvas({
-      layout,
-      themeId,
-      headline,
-      subtitle,
-      storeProfile,
-      products: selectedProducts.length > 0 ? selectedProducts : products.slice(0, 4),
-      mappings,
-    })
-      .then((canvas) => {
-        if (active) setPreviewUrl(canvas.toDataURL('image/png'));
+
+    if (exportMode === 'flyer') {
+      renderPromoFlyerToCanvas({
+        layout,
+        themeId,
+        headline,
+        subtitle,
+        storeProfile,
+        products: effectiveProducts.slice(0, 9),
+        mappings,
       })
-      .catch(() => {});
+        .then((canvas) => {
+          if (active) setPreviewUrl(canvas.toDataURL('image/png'));
+        })
+        .catch(() => {});
+    } else {
+      const renderBookletPreview = async () => {
+        let logoImg: HTMLImageElement | null = null;
+        if (storeProfile.logoDataUrl) {
+          logoImg = await new Promise<HTMLImageElement | null>((res) => {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = () => res(img);
+            img.onerror = () => res(null);
+            img.src = storeProfile.logoDataUrl!;
+          });
+        }
+        const opts = {
+          themeId,
+          headline,
+          subtitle,
+          storeProfile,
+          products: effectiveProducts,
+          mappings,
+          includeCover,
+          groupByCategory,
+          cardsPerPage,
+        };
+        const safeSections =
+          bookletSections.length > 0
+            ? bookletSections
+            : [{ categoryTitle: 'العروض المختارة', items: effectiveProducts }];
+
+        const canvas =
+          includeCover && bookletPreviewPage === 0
+            ? await renderBookletCoverCanvas(opts, logoImg)
+            : await renderBookletSectionCanvas(
+                safeSections[includeCover ? Math.max(0, bookletPreviewPage - 1) : bookletPreviewPage] || safeSections[0],
+                bookletPreviewPage + 1,
+                totalBookletPages,
+                opts,
+                logoImg
+              );
+        if (active) setPreviewUrl(canvas.toDataURL('image/jpeg', 0.88));
+      };
+      void renderBookletPreview().catch(() => {});
+    }
+
     return () => {
       active = false;
     };
-  }, [isOpen, layout, themeId, headline, subtitle, storeProfile, selectedProducts, products, mappings]);
+  }, [
+    isOpen,
+    exportMode,
+    layout,
+    themeId,
+    headline,
+    subtitle,
+    storeProfile,
+    effectiveProducts,
+    mappings,
+    includeCover,
+    groupByCategory,
+    cardsPerPage,
+    bookletPreviewPage,
+    bookletSections,
+    totalBookletPages,
+  ]);
 
   if (!isOpen) return null;
+
+  const maxLimit = exportMode === 'booklet' ? 60 : 9;
 
   const loadFromQueue = () => {
     const ids = Object.keys(printQueue)
       .filter((id) => printQueue[id] > 0 && productById.has(id))
-      .slice(0, 9);
+      .slice(0, maxLimit);
     if (ids.length > 0) setSelectedIds(ids);
   };
 
@@ -174,7 +277,7 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
         const old = parseFloat(String(p.old_price ?? p['السعر السابق'] ?? 0));
         return old > 0 && cur > 0 && old > cur;
       })
-      .slice(0, 9)
+      .slice(0, maxLimit)
       .map((p) => p.id);
     if (ids.length > 0) setSelectedIds(ids);
   };
@@ -182,9 +285,35 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
   const toggleProduct = (id: string) => {
     setSelectedIds((prev) => {
       if (prev.includes(id)) return prev.filter((x) => x !== id);
-      if (prev.length >= 9) return [...prev.slice(1), id];
+      if (prev.length >= maxLimit) return [...prev.slice(1), id];
       return [...prev, id];
     });
+  };
+
+  const handleDownloadBookletPdf = async () => {
+    if (pdfExporting) return;
+    setPdfExporting(true);
+    setPdfProgress({ cur: 0, total: totalBookletPages });
+    try {
+      const { blob, totalPages } = await exportBookletPdf({
+        themeId,
+        headline,
+        subtitle,
+        storeProfile,
+        products: effectiveProducts,
+        mappings,
+        includeCover,
+        groupByCategory,
+        cardsPerPage,
+        onProgress: (cur, total) => setPdfProgress({ cur, total }),
+      });
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadFile(blob, `Promo_Booklet_${totalPages}Pages_${stamp}.pdf`, 'application/pdf');
+    } catch {
+      alert('تعذر إنشاء مجلة العروض PDF');
+    } finally {
+      setPdfExporting(false);
+    }
   };
 
   const handleCopyFlyer = async () => {
@@ -228,27 +357,63 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
     >
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-6xl h-[92vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950/70">
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950/70">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center">
-              <ImageIcon className="w-5 h-5" />
+              {exportMode === 'booklet' ? <BookOpen className="w-5 h-5" /> : <ImageIcon className="w-5 h-5" />}
             </div>
             <div>
-              <h2 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-                <span>مولّد بوستر العروض الأسبوعية للواتساب والسناب</span>
+              <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                <span>
+                  {exportMode === 'booklet'
+                    ? 'مولّد مجلة العروض الأسبوعية (PDF A4)'
+                    : 'مولّد بوستر العروض الأسبوعية للواتساب والسناب'}
+                </span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                اختر حتى 9 أصناف ليُصمّم البوستر تلقائياً بشعار متجرك وأسعار قبل وبعد
+                {exportMode === 'booklet'
+                  ? 'اختر حتى 60 صنفاً لتوليد كتيب عروض متعدد الصفحات بالغلاف والأقسام جاهزاً للواتساب'
+                  : 'اختر حتى 9 أصناف ليُصمّم البوستر تلقائياً بشعار متجرك وأسعار قبل وبعد'}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-xl text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800"
-          >
-            <X className="w-5 h-5" />
-          </button>
+
+          <div className="flex items-center gap-2">
+            <div className="flex items-center bg-slate-200/80 dark:bg-slate-800 p-1 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setExportMode('flyer')}
+                className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-all ${
+                  exportMode === 'flyer'
+                    ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                <span>بوستر صورة</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setExportMode('booklet')}
+                className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-all ${
+                  exportMode === 'booklet'
+                    ? 'bg-white dark:bg-slate-900 text-brand-600 dark:text-brand-400 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>مجلة PDF متعددة</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-xl text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Main Split Content */}
@@ -281,35 +446,85 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
               </div>
             </div>
 
-            {/* Aspect Ratio Selector */}
-            <div className="space-y-1.5">
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                مقاس البوستر:
-              </span>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { id: 'square', label: 'مربع واتساب', sub: '1080×1080' },
-                    { id: 'story', label: 'ستوري / سناب', sub: '1080×1920' },
-                    { id: 'wide', label: 'منشور عريض', sub: '1600×1080' },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setLayout(item.id)}
-                    className={`p-2 rounded-xl border text-center transition-colors ${
-                      layout === item.id
-                        ? 'bg-brand-600 text-white border-brand-500 shadow-sm'
-                        : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                    }`}
-                  >
-                    <div className="text-[11px] font-bold">{item.label}</div>
-                    <div className="text-[9px] opacity-80 font-mono">{item.sub}</div>
-                  </button>
-                ))}
+            {/* Layout OR Booklet Options */}
+            {exportMode === 'flyer' ? (
+              <div className="space-y-1.5">
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                  مقاس البوستر:
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'square', label: 'مربع واتساب', sub: '1080×1080' },
+                      { id: 'story', label: 'ستوري / سناب', sub: '1080×1920' },
+                      { id: 'wide', label: 'منشور عريض', sub: '1600×1080' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setLayout(item.id)}
+                      className={`p-2 rounded-xl border text-center transition-colors ${
+                        layout === item.id
+                          ? 'bg-brand-600 text-white border-brand-500 shadow-sm'
+                          : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <div className="text-[11px] font-bold">{item.label}</div>
+                      <div className="text-[9px] opacity-80 font-mono">{item.sub}</div>
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="p-3 rounded-xl bg-brand-50/60 dark:bg-brand-950/20 border border-brand-200 dark:border-brand-800/60 space-y-2.5">
+                <div className="flex items-center justify-between text-xs font-bold text-brand-900 dark:text-brand-200">
+                  <span>إعدادات المجلة (A4 عمودي)</span>
+                  <span className="px-2 py-0.5 rounded-full bg-brand-600 text-white text-[10px]">
+                    {totalBookletPages} صفحات
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-3 text-xs">
+                  <label className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeCover}
+                      onChange={(e) => setIncludeCover(e.target.checked)}
+                      className="rounded border-slate-300 text-brand-600"
+                    />
+                    <span>صفحة غلاف رسمية</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={groupByCategory}
+                      onChange={(e) => setGroupByCategory(e.target.checked)}
+                      className="rounded border-slate-300 text-brand-600"
+                    />
+                    <span>تقسيم حسب الأقسام</span>
+                  </label>
+                </div>
+                <div className="flex items-center justify-between text-xs pt-1">
+                  <span className="text-slate-600 dark:text-slate-400 font-semibold">عدد الأصناف بكل صفحة:</span>
+                  <div className="flex gap-1.5">
+                    {([6, 8] as const).map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setCardsPerPage(n)}
+                        className={`px-3 py-1 rounded-lg font-mono font-bold border ${
+                          cardsPerPage === n
+                            ? 'bg-brand-600 text-white border-brand-500'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        {n} أصناف
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Theme Selector */}
             <div className="space-y-1.5">
@@ -371,7 +586,7 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
               <div className="flex items-center justify-between">
                 <span className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                  الأصناف داخل البوستر ({selectedProducts.length}/9)
+                  الأصناف ({selectedProducts.length}/{maxLimit})
                 </span>
                 <div className="flex items-center gap-1">
                   <button
@@ -486,40 +701,88 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
             </div>
 
             <div className="w-full pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => void handleCopyFlyer()}
-                disabled={copyState === 'working'}
-                className={`px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 shadow-md transition-all ${
-                  copyState === 'copied' || copyState === 'downloaded'
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 text-white'
-                }`}
-              >
-                {copyState === 'copied' || copyState === 'downloaded' ? (
-                  <Check className="w-4 h-4" />
-                ) : (
-                  <Copy className="w-4 h-4" />
-                )}
-                <span>
-                  {copyState === 'working'
-                    ? 'جاري التجهيز...'
-                    : copyState === 'copied'
-                      ? 'تم النسخ للحافظة ✓ ألصقه في واتساب'
-                      : copyState === 'downloaded'
-                        ? 'تم تنزيل البوستر ✓'
-                        : 'نسخ صورة البوستر للواتساب'}
-                </span>
-              </button>
+              {exportMode === 'flyer' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyFlyer()}
+                    disabled={copyState === 'working'}
+                    className={`px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 shadow-md transition-all ${
+                      copyState === 'copied' || copyState === 'downloaded'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 text-white'
+                    }`}
+                  >
+                    {copyState === 'copied' || copyState === 'downloaded' ? (
+                      <Check className="w-4 h-4" />
+                    ) : (
+                      <Copy className="w-4 h-4" />
+                    )}
+                    <span>
+                      {copyState === 'working'
+                        ? 'جاري التجهيز...'
+                        : copyState === 'copied'
+                          ? 'تم النسخ للحافظة ✓ ألصقه في واتساب'
+                          : copyState === 'downloaded'
+                            ? 'تم تنزيل البوستر ✓'
+                            : 'نسخ صورة البوستر للواتساب'}
+                    </span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => void handleDownloadFlyer()}
-                className="px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs sm:text-sm flex items-center gap-2 shadow-sm transition-colors"
-              >
-                <Download className="w-4 h-4 text-emerald-500" />
-                <span>تنزيل PNG عالية الدقة</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadFlyer()}
+                    className="px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs sm:text-sm flex items-center gap-2 shadow-sm transition-colors"
+                  >
+                    <Download className="w-4 h-4 text-emerald-500" />
+                    <span>تنزيل PNG عالية الدقة</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-2 py-1 text-xs font-bold">
+                    <button
+                      type="button"
+                      disabled={bookletPreviewPage <= 0}
+                      onClick={() => setBookletPreviewPage((p) => Math.max(0, p - 1))}
+                      className="p-1 text-slate-600 dark:text-slate-300 disabled:opacity-30"
+                      title="الصفحة السابقة"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                    <span className="px-2 font-mono text-slate-700 dark:text-slate-200">
+                      صفحة {bookletPreviewPage + 1} / {totalBookletPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={bookletPreviewPage >= totalBookletPages - 1}
+                      onClick={() => setBookletPreviewPage((p) => Math.min(totalBookletPages - 1, p + 1))}
+                      className="p-1 text-slate-600 dark:text-slate-300 disabled:opacity-30"
+                      title="الصفحة التالية"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={pdfExporting}
+                    onClick={() => void handleDownloadBookletPdf()}
+                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 disabled:opacity-60 text-white font-bold text-xs sm:text-sm flex items-center gap-2 shadow-md transition-all"
+                  >
+                    {pdfExporting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <FileDown className="w-4 h-4" />
+                    )}
+                    <span>
+                      {pdfExporting
+                        ? `جاري إنشاء PDF (${pdfProgress.cur}/${pdfProgress.total})...`
+                        : `تحميل مجلة العروض PDF (${totalBookletPages} صفحات)`}
+                    </span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
