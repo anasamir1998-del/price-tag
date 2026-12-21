@@ -541,6 +541,9 @@ export const App: React.FC = () => {
           printQueue={printQueue}
           onAddToPrintQueue={handleAddToPrintQueue}
           onOpenScanPrint={() => setIsScanPrintOpen(true)}
+          onOpenPromoFlyer={() => setIsPromoFlyerOpen(true)}
+          onOpenAutoRules={() => setIsAutoRulesOpen(true)}
+          onOpenStoreSettings={() => setIsStoreSettingsOpen(true)}
           onOpenBulkImport={() => setIsBulkImportOpen(true)}
           onOpenProductManager={() => setIsProductManagerOpen(true)}
           onOpenTemplates={() => setIsTemplatesOpen(true)}

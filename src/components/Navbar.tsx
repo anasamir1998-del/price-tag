@@ -294,6 +294,18 @@ export const Navbar: React.FC<NavbarProps> = ({
             <span className="hidden lg:inline">مسح USB</span>
           </button>
         )}
+
+        {onOpenPromoFlyer && (
+          <button
+            type="button"
+            onClick={onOpenPromoFlyer}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30 transition-colors"
+            title="مولّد بوستر الواتساب ومجلة العروض PDF"
+          >
+            <ImageIcon className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+            <span className="hidden md:inline">بوستر ومجلة</span>
+          </button>
+        )}
       </div>
 
       {/* Left Group: Primary Print CTA + Secondary Overflow Menu + Theme Icon */}

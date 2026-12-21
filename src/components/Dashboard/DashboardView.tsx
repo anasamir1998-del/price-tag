@@ -27,6 +27,9 @@ import {
   ShoppingCart,
   AlertTriangle,
   ScanBarcode,
+  Image as ImageIcon,
+  Wand2,
+  Store,
 } from 'lucide-react';
 
 interface DashboardViewProps {
@@ -39,6 +42,9 @@ interface DashboardViewProps {
   onOpenPrintUpdated?: () => void;
   onOpenPrintQueue?: () => void;
   onOpenScanPrint?: () => void;
+  onOpenPromoFlyer?: () => void;
+  onOpenAutoRules?: () => void;
+  onOpenStoreSettings?: () => void;
   printQueue?: Record<string, number>;
   onAddToPrintQueue?: (productId: string, qty?: number) => void;
   onOpenBulkImport: () => void;
@@ -71,6 +77,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenPrintUpdated,
   onOpenPrintQueue,
   onOpenScanPrint,
+  onOpenPromoFlyer,
+  onOpenAutoRules,
+  onOpenStoreSettings,
   printQueue = {},
   onAddToPrintQueue,
   onOpenBulkImport,
@@ -285,6 +294,39 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             >
               <ScanBarcode className="w-4 h-4 text-teal-600 dark:text-teal-400" />
               <span>مسح USB وطباعة فورية</span>
+            </button>
+          )}
+
+          {onOpenPromoFlyer && (
+            <button
+              type="button"
+              onClick={onOpenPromoFlyer}
+              className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 font-bold text-xs border border-rose-200 dark:border-rose-800/60 transition-all shadow-sm"
+            >
+              <ImageIcon className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+              <span>بوستر ومجلة العروض (PDF / PNG)</span>
+            </button>
+          )}
+
+          {onOpenAutoRules && (
+            <button
+              type="button"
+              onClick={onOpenAutoRules}
+              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-fuchsia-50 dark:bg-fuchsia-950/50 hover:bg-fuchsia-100 dark:hover:bg-fuchsia-900/60 text-fuchsia-700 dark:text-fuchsia-300 font-bold text-xs border border-fuchsia-200 dark:border-fuchsia-800/60 transition-all shadow-sm"
+            >
+              <Wand2 className="w-4 h-4 text-fuchsia-600 dark:text-fuchsia-400" />
+              <span>قواعد القوالب التلقائية</span>
+            </button>
+          )}
+
+          {onOpenStoreSettings && (
+            <button
+              type="button"
+              onClick={onOpenStoreSettings}
+              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-300 font-bold text-xs border border-sky-200 dark:border-sky-800/60 transition-all shadow-sm"
+            >
+              <Store className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              <span>الهوية وألوان الشعار والسحابة</span>
             </button>
           )}
         </div>
