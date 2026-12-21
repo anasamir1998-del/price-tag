@@ -1,10 +1,11 @@
-import { FieldMapping, ProductItem, StoreProfile } from '../types';
+import { BrandColors, FieldMapping, ProductItem, StoreProfile } from '../types';
 import { drawSaudiRiyalOnCanvas } from './saudiRiyalSymbol';
 import { resolveElementText } from './tagRenderer';
 import { downloadFile } from './fileDownloader';
+import { contrastTextColor, ensureReadableOnWhite, mixHex } from './brandPalette';
 
 export type FlyerLayout = 'square' | 'story' | 'wide';
-export type FlyerThemeId = 'red_promo' | 'royal_gold' | 'fresh_green' | 'dark_luxury';
+export type FlyerThemeId = 'brand_custom' | 'red_promo' | 'royal_gold' | 'fresh_green' | 'dark_luxury';
 
 export interface FlyerTheme {
   id: FlyerThemeId;
@@ -21,7 +22,7 @@ export interface FlyerTheme {
   cardBorder: string;
 }
 
-export const FLYER_THEMES: Record<FlyerThemeId, FlyerTheme> = {
+export const FLYER_THEMES: Record<Exclude<FlyerThemeId, 'brand_custom'>, FlyerTheme> = {
   red_promo: {
     id: 'red_promo',
     name: 'عروض حمراء نارية',
@@ -181,6 +182,26 @@ function loadImageSafe(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
+export function buildBrandFlyerTheme(brandColors?: BrandColors): FlyerTheme {
+  const primary = brandColors?.primary || '#1e293b';
+  const secondary = brandColors?.secondary || '#d97706';
+  const accent = brandColors?.accent || '#f59e0b';
+  return {
+    id: 'brand_custom',
+    name: 'ألوان شعار المتجر',
+    bgGradient: [mixHex(primary, '#ffffff', 0.94), mixHex(secondary, '#ffffff', 0.88)],
+    headerGradient: [mixHex(primary, '#000000', 0.18), primary],
+    accent,
+    priceColor: ensureReadableOnWhite(primary),
+    badgeBg: secondary,
+    badgeText: contrastTextColor(secondary),
+    headerText: contrastTextColor(primary),
+    subHeaderText: mixHex(contrastTextColor(primary), accent, 0.45),
+    cardBg: '#ffffff',
+    cardBorder: mixHex(primary, '#ffffff', 0.72),
+  };
+}
+
 export async function renderPromoFlyerToCanvas(
   options: PromoFlyerOptions
 ): Promise<HTMLCanvasElement> {
@@ -189,7 +210,10 @@ export async function renderPromoFlyerToCanvas(
   }
 
   const { width, height } = getDimensions(options.layout);
-  const theme = FLYER_THEMES[options.themeId] || FLYER_THEMES.red_promo;
+  const theme =
+    options.themeId === 'brand_custom'
+      ? buildBrandFlyerTheme(options.storeProfile.brandColors)
+      : FLYER_THEMES[options.themeId] || FLYER_THEMES.red_promo;
   const items = options.products.slice(0, 9);
 
   const canvas = document.createElement('canvas');

@@ -192,12 +192,20 @@ export interface CalculatedGrid {
   pageHeightMm: number;
 }
 
+export interface BrandColors {
+  primary: string;
+  secondary: string;
+  accent: string;
+  swatches?: string[];
+}
+
 export interface StoreProfile {
   storeName: string;
   logoDataUrl?: string;
   taxNote: string;
   promoText?: string;
   autoApplyOnTemplateUpload?: boolean;
+  brandColors?: BrandColors;
 }
 
 export interface ProductItem {

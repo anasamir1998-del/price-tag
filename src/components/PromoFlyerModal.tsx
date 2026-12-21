@@ -12,8 +12,9 @@ import {
   Plus,
   Image as ImageIcon,
 } from 'lucide-react';
-import { FieldMapping, ProductItem } from '../types';
-import { loadStoreProfileFromStorage } from '../utils/storage';
+import { FieldMapping, ProductItem, StoreProfile } from '../types';
+import { loadStoreProfileFromStorage, saveStoreProfileToStorage } from '../utils/storage';
+import { extractBrandPaletteFromImage } from '../utils/brandPalette';
 import {
   copyPromoFlyerToClipboard,
   downloadPromoFlyerPng,
@@ -50,9 +51,24 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
   mappings,
   printQueue,
 }) => {
-  const storeProfile = useMemo(() => loadStoreProfileFromStorage(), [isOpen]);
+  const [storeProfile, setStoreProfile] = useState<StoreProfile>(() => loadStoreProfileFromStorage());
   const [layout, setLayout] = useState<FlyerLayout>('square');
   const [themeId, setThemeId] = useState<FlyerThemeId>('red_promo');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const loaded = loadStoreProfileFromStorage();
+    setStoreProfile(loaded);
+    if (!loaded.brandColors && loaded.logoDataUrl) {
+      extractBrandPaletteFromImage(loaded.logoDataUrl)
+        .then((colors) => {
+          const updated = { ...loaded, brandColors: colors };
+          saveStoreProfileToStorage(updated);
+          setStoreProfile(updated);
+        })
+        .catch(() => {});
+    }
+  }, [isOpen]);
   const [headline, setHeadline] = useState<string>('عروض نهاية الأسبوع الكبرى');
   const [subtitle, setSubtitle] = useState<string>(
     () => storeProfile.promoText?.trim() || 'العروض سارية حتى نفاد الكمية'
@@ -301,7 +317,32 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
                 الألوان والتصميم:
               </span>
               <div className="grid grid-cols-2 gap-1.5">
-                {(Object.keys(FLYER_THEMES) as FlyerThemeId[]).map((id) => {
+                {(storeProfile.brandColors || storeProfile.logoDataUrl) && (
+                  <button
+                    type="button"
+                    onClick={() => setThemeId('brand_custom')}
+                    className={`col-span-2 px-2.5 py-2 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition-all ${
+                      themeId === 'brand_custom'
+                        ? 'border-fuchsia-500 bg-fuchsia-50 dark:bg-fuchsia-950/30 text-fuchsia-700 dark:text-fuchsia-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-950'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span
+                        className="w-4 h-4 rounded-full shrink-0 border border-white shadow-sm"
+                        style={{ backgroundColor: storeProfile.brandColors?.primary || '#1e293b' }}
+                      />
+                      <span>🎨 ألوان شعار المتجر التلقائية</span>
+                    </span>
+                    {storeProfile.brandColors?.secondary && (
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border border-white shadow-sm"
+                        style={{ backgroundColor: storeProfile.brandColors.secondary }}
+                      />
+                    )}
+                  </button>
+                )}
+                {(Object.keys(FLYER_THEMES) as Array<Exclude<FlyerThemeId, 'brand_custom'>>).map((id) => {
                   const t = FLYER_THEMES[id];
                   return (
                     <button

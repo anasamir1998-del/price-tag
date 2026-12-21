@@ -16,8 +16,9 @@ import {
   Link2,
   Database,
   Loader2,
+  Palette,
 } from 'lucide-react';
-import { FieldMapping, ProductItem, StoreProfile, TagTemplate } from '../types';
+import { BrandColors, FieldMapping, ProductItem, StoreProfile, TagTemplate } from '../types';
 import {
   DEFAULT_STORE_PROFILE,
   loadStoreProfileFromStorage,
@@ -25,6 +26,7 @@ import {
   saveStoreProfileToStorage,
 } from '../utils/storage';
 import { applyStoreProfileToTemplate } from '../utils/tagRenderer';
+import { applyBrandPaletteToTemplate, extractBrandPaletteFromImage } from '../utils/brandPalette';
 import { buildFullBackupBundle, restoreFullBackupBundle, RestoreBackupResult } from '../utils/backup';
 import { downloadFile } from '../utils/fileDownloader';
 import {
@@ -101,13 +103,69 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
     try {
       const { dataUrl } = await readAndCompressImageFile(file, 600);
       if (dataUrl) {
-        const next = { ...profile, logoDataUrl: dataUrl };
+        let extracted: BrandColors | undefined;
+        try {
+          extracted = await extractBrandPaletteFromImage(dataUrl);
+        } catch {}
+        const next: StoreProfile = {
+          ...profile,
+          logoDataUrl: dataUrl,
+          brandColors: extracted || profile.brandColors,
+        };
         setProfile(next);
         saveStoreProfileToStorage(next);
+        if (extracted) {
+          setSavedNotice('تم رفع الشعار واستخراج ألوان الهوية تلقائياً 🎨');
+          setTimeout(() => setSavedNotice(null), 2600);
+        }
       }
     } catch (err) {
       alert('تعذر قراءة ملف الشعار');
     }
+  };
+
+  const handleExtractColorsFromLogo = async () => {
+    if (!profile.logoDataUrl) return;
+    try {
+      const extracted = await extractBrandPaletteFromImage(profile.logoDataUrl);
+      const next: StoreProfile = { ...profile, brandColors: extracted };
+      setProfile(next);
+      saveStoreProfileToStorage(next);
+      setSavedNotice('تم استخراج ألوان الهوية من الشعار بنجاح 🎨');
+      setTimeout(() => setSavedNotice(null), 2500);
+    } catch {
+      alert('تعذر استخراج الألوان من صورة الشعار');
+    }
+  };
+
+  const handleApplyBrandColorsToTemplate = async () => {
+    let palette = profile.brandColors;
+    if (!palette && profile.logoDataUrl) {
+      try {
+        palette = await extractBrandPaletteFromImage(profile.logoDataUrl);
+        const next: StoreProfile = { ...profile, brandColors: palette };
+        setProfile(next);
+        saveStoreProfileToStorage(next);
+      } catch {}
+    }
+    if (!palette) return;
+    saveStoreProfileToStorage({ ...profile, brandColors: palette });
+    onUpdateTemplate(applyBrandPaletteToTemplate(template, palette));
+    setSavedNotice('تم تلوين القالب الحالي بألوان شعار المتجر بنجاح 🎨');
+    setTimeout(() => setSavedNotice(null), 2800);
+  };
+
+  const handleUpdateBrandColor = (key: 'primary' | 'secondary' | 'accent', hex: string) => {
+    const base: BrandColors = profile.brandColors || {
+      primary: '#1e293b',
+      secondary: '#d97706',
+      accent: '#f59e0b',
+      swatches: ['#1e293b', '#d97706', '#f59e0b'],
+    };
+    const nextColors: BrandColors = { ...base, [key]: hex };
+    const next = { ...profile, brandColors: nextColors };
+    setProfile(next);
+    saveStoreProfileToStorage(next);
   };
 
   const handleExportBackup = () => {
@@ -416,6 +474,77 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
               <span>إدراج شعار المتجر تلقائياً عند رفع قالب صورة جديد</span>
             </label>
 
+            {/* Brand Colors Palette Extracted from Logo */}
+            {(profile.logoDataUrl || profile.brandColors) && (
+              <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    <Palette className="w-3.5 h-3.5 text-fuchsia-500" />
+                    ألوان الهوية البصرية من الشعار
+                  </span>
+                  {profile.logoDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void handleExtractColorsFromLogo()}
+                      className="text-[11px] font-bold text-brand-600 dark:text-brand-400 hover:underline"
+                    >
+                      إعادة استخراج من الشعار
+                    </button>
+                  )}
+                </div>
+
+                {profile.brandColors ? (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      <input
+                        type="color"
+                        value={profile.brandColors.primary}
+                        onChange={(e) => handleUpdateBrandColor('primary', e.target.value)}
+                        className="w-6 h-6 rounded border border-slate-300 dark:border-slate-700 cursor-pointer bg-transparent"
+                      />
+                      <span>الأساسي</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      <input
+                        type="color"
+                        value={profile.brandColors.secondary}
+                        onChange={(e) => handleUpdateBrandColor('secondary', e.target.value)}
+                        className="w-6 h-6 rounded border border-slate-300 dark:border-slate-700 cursor-pointer bg-transparent"
+                      />
+                      <span>الثانوي</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      <input
+                        type="color"
+                        value={profile.brandColors.accent}
+                        onChange={(e) => handleUpdateBrandColor('accent', e.target.value)}
+                        className="w-6 h-6 rounded border border-slate-300 dark:border-slate-700 cursor-pointer bg-transparent"
+                      />
+                      <span>التمييز</span>
+                    </label>
+                    {profile.brandColors.swatches && profile.brandColors.swatches.length > 0 && (
+                      <div className="flex items-center gap-1 mr-auto">
+                        {profile.brandColors.swatches.map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() => handleUpdateBrandColor('primary', hex)}
+                            style={{ backgroundColor: hex }}
+                            className="w-5 h-5 rounded-full border border-slate-300 dark:border-slate-600 shadow-sm hover:scale-110 transition-transform"
+                            title={`تعيين ${hex} كلون أساسي`}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    اضغط «إعادة استخراج من الشعار» لقراءة الألوان تلقائياً.
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
@@ -430,8 +559,18 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
                 className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold shadow-sm transition-colors"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>تطبيق على القالب الحالي</span>
+                <span>تطبيق الشعار على القالب</span>
               </button>
+              {(profile.brandColors || profile.logoDataUrl) && (
+                <button
+                  type="button"
+                  onClick={() => void handleApplyBrandColorsToTemplate()}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-500 text-white text-xs font-bold shadow-sm transition-colors"
+                >
+                  <Palette className="w-3.5 h-3.5" />
+                  <span>تلوين القالب بألوان الشعار</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

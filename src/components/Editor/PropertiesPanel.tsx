@@ -39,7 +39,12 @@ import {
 } from 'lucide-react';
 import { TagTemplate, TagElement, BarcodeType, CategoryType, ProductItem, FieldMapping } from '../../types';
 import { CATEGORIES_LIST } from '../../data/categories';
-import { readAndCompressImageFile } from '../../utils/storage';
+import {
+  loadStoreProfileFromStorage,
+  readAndCompressImageFile,
+  saveStoreProfileToStorage,
+} from '../../utils/storage';
+import { applyBrandPaletteToTemplate, extractBrandPaletteFromImage } from '../../utils/brandPalette';
 import {
   buildUpdatedProductPrices,
   rescaleTemplateToSize,
@@ -1416,6 +1421,53 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       />
                     </div>
                   </div>
+
+                  {/* Quick 1-Click Brand Colors Application */}
+                  {(() => {
+                    const storeProfile = loadStoreProfileFromStorage();
+                    if (!storeProfile.brandColors && !storeProfile.logoDataUrl) return null;
+                    const colors = storeProfile.brandColors;
+                    return (
+                      <div className="pt-2.5 mt-1 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                        {colors && (
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                              ألوان شعار المتجر:
+                            </span>
+                            <div className="flex items-center gap-1">
+                              {[colors.primary, colors.secondary, colors.accent].map((hex, i) => (
+                                <span
+                                  key={`${hex}_${i}`}
+                                  style={{ backgroundColor: hex }}
+                                  className="w-4 h-4 rounded-full border border-slate-300 dark:border-slate-600 shadow-sm"
+                                  title={hex}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            let palette = storeProfile.brandColors;
+                            if (!palette && storeProfile.logoDataUrl) {
+                              try {
+                                palette = await extractBrandPaletteFromImage(storeProfile.logoDataUrl);
+                                saveStoreProfileToStorage({ ...storeProfile, brandColors: palette });
+                              } catch {}
+                            }
+                            if (palette) {
+                              onUpdateTemplate(applyBrandPaletteToTemplate(template, palette));
+                            }
+                          }}
+                          className="w-full py-2 px-3 rounded-xl bg-fuchsia-600/10 hover:bg-fuchsia-600 hover:text-white text-fuchsia-700 dark:text-fuchsia-300 border border-fuchsia-500/30 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <Palette className="w-3.5 h-3.5" />
+                          <span>تلوين الاستيكر بألوان شعار المتجر</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
