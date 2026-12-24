@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ProductItem, FieldMapping, TagTemplate } from '../../types';
 import { parseExcelFile, autoSuggestMappings, downloadSampleExcel } from '../../utils/excelParser';
+import { parseBrochureJsonText } from '../../utils/brochureJsonParser';
 import { DEFAULT_SAMPLE_PRODUCTS } from '../../data/sampleProducts';
 import { ensureUniqueProductIds } from '../../utils/storage';
 
@@ -152,22 +153,37 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
     setErrorMessage(null);
 
     try {
-      const parsed = await parseExcelFile(uploadedFile);
-      if (parsed.rows.length === 0) {
+      let rows: ProductItem[] = [];
+      let columns: string[] = [];
+
+      if (uploadedFile.name.toLowerCase().endsWith('.json') || uploadedFile.type === 'application/json') {
+        const text = await uploadedFile.text();
+        const parsedJson = parseBrochureJsonText(text);
+        rows = parsedJson.products;
+        columns = parsedJson.columns;
+      } else {
+        const parsed = await parseExcelFile(uploadedFile);
+        rows = parsed.rows;
+        columns = parsed.columns;
+      }
+
+      if (rows.length === 0) {
         setErrorMessage('الملف فارغ أو لا يحتوي على صفوف بيانات صالحة.');
         return;
       }
       setFile(uploadedFile);
-      setFileColumns(parsed.columns);
-      setTempProducts(parsed.rows);
+      setFileColumns(columns);
+      setTempProducts(rows);
 
       // Auto suggest mapping
-      const suggested = autoSuggestMappings([...targetFields, 'print_quantity'], parsed.columns);
+      const suggested = autoSuggestMappings([...targetFields, 'print_quantity'], columns);
       setCurrentMappings(suggested);
 
       setStep(2);
     } catch (err: any) {
-      setErrorMessage('فشل في قراءة الملف. تأكد من أن الملف بصيغة Excel أو CSV صالحة.');
+      setErrorMessage(
+        err?.message || 'فشل في قراءة الملف. تأكد من أن الملف بصيغة Excel أو CSV أو JSON صالحة.'
+      );
     } finally {
       setLoading(false);
       e.target.value = '';
@@ -409,14 +425,14 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                 <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-400 mb-4 group-hover:scale-110 transition-transform">
                   <Upload className="w-8 h-8" />
                 </div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white mb-1">انقر لاختيار ملف Excel أو CSV أو اسحبه هنا</h3>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white mb-1">انقر لاختيار ملف Excel أو CSV أو JSON أو اسحبه هنا</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md">
-                  يدعم صيغ <span className="text-emerald-600 dark:text-emerald-400 font-mono">.xlsx</span> و <span className="text-emerald-600 dark:text-emerald-400 font-mono">.xls</span> و <span className="text-emerald-600 dark:text-emerald-400 font-mono">.csv</span>
+                  يدعم صيغ <span className="text-emerald-600 dark:text-emerald-400 font-mono">.xlsx</span> و <span className="text-emerald-600 dark:text-emerald-400 font-mono">.xls</span> و <span className="text-emerald-600 dark:text-emerald-400 font-mono">.csv</span> و <span className="text-emerald-600 dark:text-emerald-400 font-mono">.json</span>
                 </p>
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".xlsx, .xls, .csv"
+                  accept=".xlsx, .xls, .csv, .json, application/json"
                   onChange={handleFileUpload}
                   className="hidden"
                 />

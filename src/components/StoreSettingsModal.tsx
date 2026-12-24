@@ -28,6 +28,7 @@ import {
 import { applyStoreProfileToTemplate } from '../utils/tagRenderer';
 import { applyBrandPaletteToTemplate, extractBrandPaletteFromImage } from '../utils/brandPalette';
 import { buildFullBackupBundle, restoreFullBackupBundle, RestoreBackupResult } from '../utils/backup';
+import { isBrochureJsonObject, parseBrochureJsonText } from '../utils/brochureJsonParser';
 import { downloadFile } from '../utils/fileDownloader';
 import {
   buildCloudInviteUrl,
@@ -311,6 +312,33 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
     e.target.value = '';
     try {
       const raw = await file.text();
+      let parsedRaw: unknown;
+      try {
+        parsedRaw = JSON.parse(raw.replace(/^\uFEFF/, '').trim());
+      } catch {
+        throw new Error('ملف JSON غير صالح');
+      }
+
+      if (isBrochureJsonObject(parsedRaw)) {
+        const brochure = parseBrochureJsonText(raw);
+        let nextProfile = profile;
+        if (brochure.storeName) {
+          nextProfile = { ...profile, storeName: brochure.storeName };
+          setProfile(nextProfile);
+          saveStoreProfileToStorage(nextProfile);
+        }
+        onRestoreBackup({
+          customTemplatesCount: 0,
+          storeProfile: nextProfile,
+          products: brochure.products,
+        });
+        setBackupNotice({
+          type: 'success',
+          text: `✅ تم استيراد ملف العروض JSON بنجاح (${brochure.products.length} صنف${brochure.storeName ? ` لـ ${brochure.storeName}` : ''}).`,
+        });
+        return;
+      }
+
       const restored = restoreFullBackupBundle(raw);
       if (restored.storeProfile) setProfile(restored.storeProfile);
       onRestoreBackup(restored);

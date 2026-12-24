@@ -488,24 +488,32 @@ export async function renderPromoFlyerToCanvas(
         ctx.stroke();
       }
 
-      // Big Main Price + Saudi Riyal SVG Icon
-      const pFontSize = rows >= 3 && options.layout !== 'story' ? 42 : 52;
-      ctx.font = `900 ${pFontSize}px Inter, Cairo, sans-serif`;
-      const numWidth = ctx.measureText(price).width;
-      const sarSize = Math.round(pFontSize * 0.62);
-      const totalPriceW = numWidth + 10 + sarSize;
-      const startLeft = x + cardW / 2 - totalPriceW / 2;
+      // Big Main Price + Saudi Riyal SVG Icon (or crisp Arabic text for "99 هللة" / "مجاني")
+      const pFontSize = rows >= 3 && !isTallLayout ? 42 : 52;
+      if (/[\u0600-\u06FF]/.test(price)) {
+        ctx.font = `900 ${Math.round(pFontSize * 0.72)}px Cairo, Tajawal, sans-serif`;
+        ctx.fillStyle = theme.priceColor;
+        ctx.direction = 'rtl';
+        ctx.textAlign = 'center';
+        ctx.fillText(price, x + cardW / 2, priceCenterY, cardW - 52);
+      } else {
+        ctx.font = `900 ${pFontSize}px Inter, Cairo, sans-serif`;
+        const numWidth = ctx.measureText(price).width;
+        const sarSize = Math.round(pFontSize * 0.62);
+        const totalPriceW = numWidth + 10 + sarSize;
+        const startLeft = x + cardW / 2 - totalPriceW / 2;
 
-      ctx.fillStyle = theme.priceColor;
-      ctx.textAlign = 'left';
-      ctx.fillText(price, startLeft, priceCenterY);
-      drawSaudiRiyalOnCanvas(
-        ctx,
-        startLeft + numWidth + 10,
-        priceCenterY - sarSize / 2,
-        sarSize,
-        theme.priceColor
-      );
+        ctx.fillStyle = theme.priceColor;
+        ctx.textAlign = 'left';
+        ctx.fillText(price, startLeft, priceCenterY);
+        drawSaudiRiyalOnCanvas(
+          ctx,
+          startLeft + numWidth + 10,
+          priceCenterY - sarSize / 2,
+          sarSize,
+          theme.priceColor
+        );
+      }
     }
 
     ctx.restore();

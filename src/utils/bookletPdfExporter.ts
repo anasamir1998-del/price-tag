@@ -245,16 +245,24 @@ function drawProductCard(
     }
 
     const pFont = 44;
-    ctx.font = `900 ${pFont}px Inter, Cairo, sans-serif`;
-    const numW = ctx.measureText(price).width;
-    const sarSize = Math.round(pFont * 0.62);
-    const totalW = numW + 10 + sarSize;
-    const startLeft = x + w / 2 - totalW / 2;
+    if (/[\u0600-\u06FF]/.test(price)) {
+      ctx.font = `900 ${Math.round(pFont * 0.74)}px Cairo, Tajawal, sans-serif`;
+      ctx.fillStyle = theme.priceColor;
+      ctx.direction = 'rtl';
+      ctx.textAlign = 'center';
+      ctx.fillText(price, x + w / 2, pCenterY, w - 52);
+    } else {
+      ctx.font = `900 ${pFont}px Inter, Cairo, sans-serif`;
+      const numW = ctx.measureText(price).width;
+      const sarSize = Math.round(pFont * 0.62);
+      const totalW = numW + 10 + sarSize;
+      const startLeft = x + w / 2 - totalW / 2;
 
-    ctx.fillStyle = theme.priceColor;
-    ctx.textAlign = 'left';
-    ctx.fillText(price, startLeft, pCenterY);
-    drawSaudiRiyalOnCanvas(ctx, startLeft + numW + 10, pCenterY - sarSize / 2, sarSize, theme.priceColor);
+      ctx.fillStyle = theme.priceColor;
+      ctx.textAlign = 'left';
+      ctx.fillText(price, startLeft, pCenterY);
+      drawSaudiRiyalOnCanvas(ctx, startLeft + numW + 10, pCenterY - sarSize / 2, sarSize, theme.priceColor);
+    }
   }
 
   if (barcode) {

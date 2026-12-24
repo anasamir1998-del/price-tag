@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Sparkles,
@@ -16,11 +16,13 @@ import {
   ChevronRight,
   ChevronLeft,
   Loader2,
+  FileJson,
 } from 'lucide-react';
 import { FieldMapping, ProductItem, StoreProfile } from '../types';
 import { loadStoreProfileFromStorage, saveStoreProfileToStorage } from '../utils/storage';
 import { extractBrandPaletteFromImage } from '../utils/brandPalette';
 import { downloadFile } from '../utils/fileDownloader';
+import { parseBrochureJsonText } from '../utils/brochureJsonParser';
 import {
   buildBookletSectionPages,
   exportBookletPdf,
@@ -74,6 +76,8 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
   const [bookletPreviewPage, setBookletPreviewPage] = useState<number>(0);
   const [pdfExporting, setPdfExporting] = useState<boolean>(false);
   const [pdfProgress, setPdfProgress] = useState<{ cur: number; total: number }>({ cur: 0, total: 0 });
+  const [brochureProducts, setBrochureProducts] = useState<ProductItem[]>([]);
+  const jsonInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -98,11 +102,17 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const [copyState, setCopyState] = useState<'idle' | 'working' | 'copied' | 'downloaded'>('idle');
 
+  const allSelectableProducts = useMemo(() => {
+    if (brochureProducts.length === 0) return products;
+    const seen = new Set(brochureProducts.map((p) => p.id));
+    return [...brochureProducts, ...products.filter((p) => !seen.has(p.id))];
+  }, [brochureProducts, products]);
+
   const productById = useMemo(() => {
     const map = new Map<string, ProductItem>();
-    for (const p of products) map.set(p.id, p);
+    for (const p of allSelectableProducts) map.set(p.id, p);
     return map;
-  }, [products]);
+  }, [allSelectableProducts]);
 
   const selectedProducts = useMemo(
     () => selectedIds.map((id) => productById.get(id)).filter((p): p is ProductItem => Boolean(p)),
@@ -366,6 +376,33 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
       products: selectedProducts.length > 0 ? selectedProducts : products.slice(0, 4),
       mappings,
     });
+  };
+
+  const handleImportBrochureJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    try {
+      const text = await file.text();
+      const parsed = parseBrochureJsonText(text);
+      if (parsed.storeName) {
+        setStoreProfile((prev) => ({ ...prev, storeName: parsed.storeName! }));
+      }
+      if (parsed.brochureType) {
+        setHeadline(`${parsed.storeName ? `${parsed.storeName} • ` : ''}عروض ${parsed.brochureType}`);
+      }
+      if (parsed.promoPeriod) {
+        setSubtitle(parsed.promoPeriod);
+      }
+      setBrochureProducts(parsed.products);
+      setSelectedIds(parsed.products.slice(0, 60).map((p) => p.id));
+      if (parsed.products.length > 9) {
+        setExportMode('booklet');
+        setGroupByCategory(true);
+      }
+    } catch (err: any) {
+      alert(err?.message || 'تعذر قراءة ملف JSON');
+    }
   };
 
   return (
@@ -632,7 +669,23 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
                   <Sparkles className="w-3.5 h-3.5 text-amber-500" />
                   الأصناف ({selectedProducts.length}/{maxLimit})
                 </span>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1 flex-wrap">
+                  <input
+                    ref={jsonInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleImportBrochureJson}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => jsonInputRef.current?.click()}
+                    className="px-2 py-1 rounded-lg bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold flex items-center gap-1 hover:bg-indigo-500/25"
+                    title="استيراد ملف عروض بصيغة JSON (sections / items)"
+                  >
+                    <FileJson className="w-3 h-3" />
+                    <span>استيراد JSON</span>
+                  </button>
                   <button
                     type="button"
                     onClick={loadFromQueue}
