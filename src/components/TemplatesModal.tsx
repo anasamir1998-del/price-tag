@@ -20,6 +20,11 @@ import { PRESET_TEMPLATES } from '../data/presetTemplates';
 import { downloadTemplateSvg, renderTagToCanvas } from '../utils/tagRenderer';
 import { downloadFile } from '../utils/fileDownloader';
 import {
+  isBrochureJsonObject,
+  parseBrochureJsonText,
+  ParsedBrochureResult,
+} from '../utils/brochureJsonParser';
+import {
   loadCustomTemplatesFromStorage,
   saveCustomTemplatesToStorage,
   idbGet,
@@ -147,6 +152,7 @@ interface TemplatesModalProps {
   onSelectTemplate: (template: TagTemplate) => void;
   currentTemplateId: string;
   activeTemplate?: TagTemplate;
+  onImportBrochureJson?: (brochure: ParsedBrochureResult) => void;
 }
 
 const UPLOAD_SIZE_PRESETS = [
@@ -165,6 +171,7 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
   onSelectTemplate,
   currentTemplateId,
   activeTemplate,
+  onImportBrochureJson,
 }) => {
   const [activeTab, setActiveTab] = useState<'presets' | 'saved'>('presets');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -272,12 +279,13 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
 
     const cleanBaseName = file.name.replace(/\.[^/.]+$/, '') || 'قالب مرفوع';
 
-    // Case 1: JSON Template File
+    // Case 1: JSON Template File or Brochure/Offers Catalog JSON File
     if (file.name.toLowerCase().endsWith('.json') || file.type === 'application/json') {
       const reader = new FileReader();
       reader.onload = (ev) => {
         try {
-          const parsed = JSON.parse(ev.target?.result as string);
+          const rawText = String(ev.target?.result || '').replace(/^\uFEFF/, '');
+          const parsed = JSON.parse(rawText);
           if (parsed && parsed.widthMm && parsed.heightMm && Array.isArray(parsed.elements)) {
             const importedTpl: TagTemplate = hydrateTemplate({
               ...parsed,
@@ -289,8 +297,12 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
             saveCustomTemplatesToStorage(updated);
             onSelectTemplate(importedTpl);
             onClose();
+          } else if (isBrochureJsonObject(parsed) && onImportBrochureJson) {
+            const brochure = parseBrochureJsonText(rawText);
+            onClose();
+            onImportBrochureJson(brochure);
           } else {
-            alert('ملف JSON غير متوافق مع بنية قوالب بطاقات الأسعار');
+            alert('ملف JSON غير متوافق (يُقبل: قالب بطاقة أسعار أو ملف عروض/بروشور JSON)');
           }
         } catch (err) {
           alert('حدث خطأ أثناء قراءة ملف القالب JSON');
@@ -657,7 +669,7 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
               رفع قالب جديد من جهازك
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-[220px] leading-relaxed mb-3">
-              ارفع صورة تصميم جاهز (<span className="font-mono text-brand-600 dark:text-brand-400">PNG, JPG, SVG</span>) أو ملف قالب (<span className="font-mono text-brand-600 dark:text-brand-400">.json</span>)
+              ارفع صورة تصميم جاهز (<span className="font-mono text-brand-600 dark:text-brand-400">PNG, JPG, SVG</span>) أو ملف قالب / عروض (<span className="font-mono text-brand-600 dark:text-brand-400">.json</span>)
             </p>
             <div className="flex items-center gap-2 text-[10px] font-bold text-brand-600 dark:text-brand-400 bg-white dark:bg-slate-900 px-3 py-1.5 rounded-lg border border-brand-200 dark:border-brand-800 shadow-sm">
               <ImageIcon className="w-3.5 h-3.5" />

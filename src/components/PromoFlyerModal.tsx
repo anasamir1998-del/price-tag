@@ -22,7 +22,7 @@ import { FieldMapping, ProductItem, StoreProfile } from '../types';
 import { loadStoreProfileFromStorage, saveStoreProfileToStorage } from '../utils/storage';
 import { extractBrandPaletteFromImage } from '../utils/brandPalette';
 import { downloadFile } from '../utils/fileDownloader';
-import { parseBrochureJsonText } from '../utils/brochureJsonParser';
+import { ParsedBrochureResult, parseBrochureJsonText } from '../utils/brochureJsonParser';
 import {
   buildBookletSectionPages,
   exportBookletPdf,
@@ -45,6 +45,9 @@ interface PromoFlyerModalProps {
   products: ProductItem[];
   mappings: FieldMapping[];
   printQueue: Record<string, number>;
+  initialBrochure?: ParsedBrochureResult | null;
+  onClearInitialBrochure?: () => void;
+  onAddBrochureToCatalog?: (items: ProductItem[]) => void;
 }
 
 function normalizeArabic(text: unknown): string {
@@ -64,6 +67,9 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
   products,
   mappings,
   printQueue,
+  initialBrochure,
+  onClearInitialBrochure,
+  onAddBrochureToCatalog,
 }) => {
   const [storeProfile, setStoreProfile] = useState<StoreProfile>(() => loadStoreProfileFromStorage());
   const [exportMode, setExportMode] = useState<'flyer' | 'booklet'>('flyer');
@@ -378,28 +384,41 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
     });
   };
 
+  const [brochureSavedNotice, setBrochureSavedNotice] = useState<boolean>(false);
+
+  const applyParsedBrochure = (parsed: ParsedBrochureResult) => {
+    if (parsed.storeName) {
+      setStoreProfile((prev) => ({ ...prev, storeName: parsed.storeName! }));
+    }
+    if (parsed.brochureType) {
+      setHeadline(`${parsed.storeName ? `${parsed.storeName} • ` : ''}عروض ${parsed.brochureType}`);
+    }
+    if (parsed.promoPeriod) {
+      setSubtitle(parsed.promoPeriod);
+    }
+    setBrochureProducts(parsed.products);
+    setBrochureSavedNotice(false);
+    setSelectedIds(parsed.products.slice(0, 60).map((p) => p.id));
+    if (parsed.products.length > 9) {
+      setExportMode('booklet');
+      setGroupByCategory(true);
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen && initialBrochure) {
+      applyParsedBrochure(initialBrochure);
+      onClearInitialBrochure?.();
+    }
+  }, [isOpen, initialBrochure]);
+
   const handleImportBrochureJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = '';
     try {
       const text = await file.text();
-      const parsed = parseBrochureJsonText(text);
-      if (parsed.storeName) {
-        setStoreProfile((prev) => ({ ...prev, storeName: parsed.storeName! }));
-      }
-      if (parsed.brochureType) {
-        setHeadline(`${parsed.storeName ? `${parsed.storeName} • ` : ''}عروض ${parsed.brochureType}`);
-      }
-      if (parsed.promoPeriod) {
-        setSubtitle(parsed.promoPeriod);
-      }
-      setBrochureProducts(parsed.products);
-      setSelectedIds(parsed.products.slice(0, 60).map((p) => p.id));
-      if (parsed.products.length > 9) {
-        setExportMode('booklet');
-        setGroupByCategory(true);
-      }
+      applyParsedBrochure(parseBrochureJsonText(text));
     } catch (err: any) {
       alert(err?.message || 'تعذر قراءة ملف JSON');
     }
@@ -686,6 +705,21 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
                     <FileJson className="w-3 h-3" />
                     <span>استيراد JSON</span>
                   </button>
+                  {brochureProducts.length > 0 && onAddBrochureToCatalog && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onAddBrochureToCatalog(brochureProducts);
+                        setBrochureSavedNotice(true);
+                        window.setTimeout(() => setBrochureSavedNotice(false), 2500);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold flex items-center gap-1 hover:bg-emerald-500/25"
+                      title="إضافة أصناف البروشور المستوردة إلى قائمة الأصناف الرئيسية"
+                    >
+                      {brochureSavedNotice ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                      <span>{brochureSavedNotice ? 'تم الحفظ' : 'حفظ بالقائمة'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={loadFromQueue}

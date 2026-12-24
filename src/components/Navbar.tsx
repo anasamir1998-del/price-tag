@@ -26,6 +26,11 @@ import {
 import { TagTemplate, ProductItem, FieldMapping } from '../types';
 import { downloadSampleExcel } from '../utils/excelParser';
 import { downloadFile } from '../utils/fileDownloader';
+import {
+  isBrochureJsonObject,
+  parseBrochureJsonText,
+  ParsedBrochureResult,
+} from '../utils/brochureJsonParser';
 import { downloadTemplateSvg } from '../utils/tagRenderer';
 import {
   readAndCompressImageFile,
@@ -54,6 +59,7 @@ interface NavbarProps {
   onOpenScanPrint?: () => void;
   onOpenQuickSearch?: () => void;
   onOpenPromoFlyer?: () => void;
+  onImportBrochureJson?: (brochure: ParsedBrochureResult) => void;
   onOpenAutoRules?: () => void;
   printQueueCount?: number;
   onOpenPrintQueue?: () => void;
@@ -83,6 +89,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenScanPrint,
   onOpenQuickSearch,
   onOpenPromoFlyer,
+  onImportBrochureJson,
   onOpenAutoRules,
   printQueueCount = 0,
   onOpenPrintQueue,
@@ -126,12 +133,13 @@ export const Navbar: React.FC<NavbarProps> = ({
     if (!file) return;
     e.target.value = '';
 
-    // 1. JSON Template File
+    // 1. JSON Template File or Brochure/Offers JSON File
     if (file.name.toLowerCase().endsWith('.json') || file.type === 'application/json') {
       const reader = new FileReader();
       reader.onload = (event) => {
         try {
-          const parsed = JSON.parse(event.target?.result as string);
+          const rawText = String(event.target?.result || '').replace(/^\uFEFF/, '');
+          const parsed = JSON.parse(rawText);
           if (parsed.widthMm && parsed.heightMm && Array.isArray(parsed.elements)) {
             const imported: TagTemplate = {
               ...parsed,
@@ -141,8 +149,10 @@ export const Navbar: React.FC<NavbarProps> = ({
             const existing = loadCustomTemplatesFromStorage();
             saveCustomTemplatesToStorage([imported, ...existing.filter((t) => t.id !== imported.id)]);
             onUpdateTemplate(imported);
+          } else if (isBrochureJsonObject(parsed) && onImportBrochureJson) {
+            onImportBrochureJson(parseBrochureJsonText(rawText));
           } else {
-            alert('ملف JSON غير متوافق مع بنية قوالب بطاقات الأسعار');
+            alert('ملف JSON غير متوافق (يُقبل: قالب بطاقة أسعار أو ملف عروض/بروشور JSON)');
           }
         } catch (err) {
           alert('حدث خطأ أثناء قراءة ملف JSON');

@@ -38,6 +38,7 @@ import { AutoTemplateRulesModal } from './components/AutoTemplateRulesModal';
 import { DashboardView } from './components/Dashboard/DashboardView';
 import { rescaleTemplateToSize } from './utils/tagRenderer';
 import { RestoreBackupResult } from './utils/backup';
+import { ParsedBrochureResult } from './utils/brochureJsonParser';
 import {
   loadCloudConfig,
   parseCloudInviteFromLocation,
@@ -119,6 +120,11 @@ export const App: React.FC = () => {
   const [isQuickSearchOpen, setIsQuickSearchOpen] = useState<boolean>(false);
   const [isPromoFlyerOpen, setIsPromoFlyerOpen] = useState<boolean>(false);
   const [isAutoRulesOpen, setIsAutoRulesOpen] = useState<boolean>(false);
+  const [pendingBrochureImport, setPendingBrochureImport] = useState<ParsedBrochureResult | null>(null);
+  const handleBrochureJsonImported = useCallback((brochure: ParsedBrochureResult) => {
+    setPendingBrochureImport(brochure);
+    setIsPromoFlyerOpen(true);
+  }, []);
   const [quickPriceProductIndex, setQuickPriceProductIndex] = useState<number>(0);
   const [printCategoryFilter, setPrintCategoryFilter] = useState<string | undefined>(undefined);
   const [printInitialSource, setPrintInitialSource] = useState<'all' | 'queue' | 'updated'>('all');
@@ -518,6 +524,7 @@ export const App: React.FC = () => {
         onOpenScanPrint={() => setIsScanPrintOpen(true)}
         onOpenQuickSearch={() => setIsQuickSearchOpen(true)}
         onOpenPromoFlyer={() => setIsPromoFlyerOpen(true)}
+        onImportBrochureJson={handleBrochureJsonImported}
         onOpenAutoRules={() => setIsAutoRulesOpen(true)}
         printQueueCount={printQueueCount}
         onOpenPrintQueue={() => handleOpenPrintPreview(undefined, 'queue')}
@@ -761,6 +768,7 @@ export const App: React.FC = () => {
           }}
           currentTemplateId={template.id}
           activeTemplate={template}
+          onImportBrochureJson={handleBrochureJsonImported}
         />
       )}
 
@@ -874,6 +882,11 @@ export const App: React.FC = () => {
           products={products}
           mappings={mappings}
           printQueue={printQueue}
+          initialBrochure={pendingBrochureImport}
+          onClearInitialBrochure={() => setPendingBrochureImport(null)}
+          onAddBrochureToCatalog={(items) =>
+            applyProductsUpdate((prev) => [...items, ...prev])
+          }
         />
       )}
 
