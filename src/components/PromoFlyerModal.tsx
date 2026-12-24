@@ -70,6 +70,7 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
   const [includeCover, setIncludeCover] = useState<boolean>(true);
   const [groupByCategory, setGroupByCategory] = useState<boolean>(true);
   const [cardsPerPage, setCardsPerPage] = useState<6 | 8>(6);
+  const [bookletPageSize, setBookletPageSize] = useState<'a4' | 'a5'>('a4');
   const [bookletPreviewPage, setBookletPreviewPage] = useState<number>(0);
   const [pdfExporting, setPdfExporting] = useState<boolean>(false);
   const [pdfProgress, setPdfProgress] = useState<{ cur: number; total: number }>({ cur: 0, total: 0 });
@@ -217,7 +218,24 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
           includeCover,
           groupByCategory,
           cardsPerPage,
+          pageSize: bookletPageSize,
         };
+        const productImagesById = new Map<string, HTMLImageElement | null>();
+        await Promise.all(
+          effectiveProducts.slice(0, 24).map(async (item) => {
+            const src = item.product_image || item.imageUrl || item['صورة المنتج'] || '';
+            if (src) {
+              const img = await new Promise<HTMLImageElement | null>((res) => {
+                const el = new Image();
+                el.crossOrigin = 'anonymous';
+                el.onload = () => res(el);
+                el.onerror = () => res(null);
+                el.src = String(src);
+              });
+              productImagesById.set(item.id, img);
+            }
+          })
+        );
         const safeSections =
           bookletSections.length > 0
             ? bookletSections
@@ -225,13 +243,14 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
 
         const canvas =
           includeCover && bookletPreviewPage === 0
-            ? await renderBookletCoverCanvas(opts, logoImg)
+            ? await renderBookletCoverCanvas(opts, logoImg, productImagesById)
             : await renderBookletSectionCanvas(
                 safeSections[includeCover ? Math.max(0, bookletPreviewPage - 1) : bookletPreviewPage] || safeSections[0],
                 bookletPreviewPage + 1,
                 totalBookletPages,
                 opts,
-                logoImg
+                logoImg,
+                productImagesById
               );
         if (active) setPreviewUrl(canvas.toDataURL('image/jpeg', 0.88));
       };
@@ -305,10 +324,12 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
         includeCover,
         groupByCategory,
         cardsPerPage,
+        pageSize: bookletPageSize,
         onProgress: (cur, total) => setPdfProgress({ cur, total }),
       });
       const stamp = new Date().toISOString().slice(0, 10);
-      downloadFile(blob, `Promo_Booklet_${totalPages}Pages_${stamp}.pdf`, 'application/pdf');
+      const sizeTag = bookletPageSize === 'a5' ? 'HalfA4' : 'FullA4';
+      downloadFile(blob, `Promo_Booklet_${sizeTag}_${totalPages}Pages_${stamp}.pdf`, 'application/pdf');
     } catch {
       alert('تعذر إنشاء مجلة العروض PDF');
     } finally {
@@ -458,6 +479,8 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
                       { id: 'square', label: 'مربع واتساب', sub: '1080×1080' },
                       { id: 'story', label: 'ستوري / سناب', sub: '1080×1920' },
                       { id: 'wide', label: 'منشور عريض', sub: '1600×1080' },
+                      { id: 'half_a4', label: 'نصف A4 للتوزيع', sub: '148×210 مم' },
+                      { id: 'full_a4', label: 'A4 كامل للتوزيع', sub: '210×297 مم' },
                     ] as const
                   ).map((item) => (
                     <button
@@ -479,10 +502,31 @@ export const PromoFlyerModal: React.FC<PromoFlyerModalProps> = ({
             ) : (
               <div className="p-3 rounded-xl bg-brand-50/60 dark:bg-brand-950/20 border border-brand-200 dark:border-brand-800/60 space-y-2.5">
                 <div className="flex items-center justify-between text-xs font-bold text-brand-900 dark:text-brand-200">
-                  <span>إعدادات المجلة (A4 عمودي)</span>
+                  <span>إعدادات نشرة / مجلة التوزيع</span>
                   <span className="px-2 py-0.5 rounded-full bg-brand-600 text-white text-[10px]">
                     {totalBookletPages} صفحات
                   </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 text-xs">
+                  {(
+                    [
+                      { id: 'a4', label: 'حجم A4 كامل (210×297 مم)' },
+                      { id: 'a5', label: 'حجم نص A4 للتوزيع (148×210)' },
+                    ] as const
+                  ).map((sz) => (
+                    <button
+                      key={sz.id}
+                      type="button"
+                      onClick={() => setBookletPageSize(sz.id)}
+                      className={`py-1.5 px-2 rounded-lg font-bold border text-[11px] transition-colors ${
+                        bookletPageSize === sz.id
+                          ? 'bg-brand-600 text-white border-brand-500'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                      }`}
+                    >
+                      {sz.label}
+                    </button>
+                  ))}
                 </div>
                 <div className="flex flex-wrap gap-3 text-xs">
                   <label className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">

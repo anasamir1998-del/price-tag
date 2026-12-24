@@ -4,7 +4,7 @@ import { resolveElementText } from './tagRenderer';
 import { downloadFile } from './fileDownloader';
 import { contrastTextColor, ensureReadableOnWhite, mixHex } from './brandPalette';
 
-export type FlyerLayout = 'square' | 'story' | 'wide';
+export type FlyerLayout = 'square' | 'story' | 'wide' | 'half_a4' | 'full_a4';
 export type FlyerThemeId = 'brand_custom' | 'red_promo' | 'royal_gold' | 'fresh_green' | 'dark_luxury';
 
 export interface FlyerTheme {
@@ -94,6 +94,8 @@ export interface PromoFlyerOptions {
 function getDimensions(layout: FlyerLayout): { width: number; height: number } {
   if (layout === 'story') return { width: 1080, height: 1920 };
   if (layout === 'wide') return { width: 1600, height: 1080 };
+  if (layout === 'half_a4') return { width: 1050, height: 1488 };
+  if (layout === 'full_a4') return { width: 1240, height: 1754 };
   return { width: 1080, height: 1080 };
 }
 
@@ -296,14 +298,31 @@ export async function renderPromoFlyerToCanvas(
   ctx.fillText(subText, textCenterX, headerH * 0.72 + 21);
   ctx.restore();
 
+  // Preload product photos if provided
+  const itemImages = await Promise.all(
+    items.map((item) => {
+      const src = item.product_image || item.imageUrl || item['صورة المنتج'] || '';
+      return src ? loadImageSafe(String(src)) : Promise.resolve(null);
+    })
+  );
+
   // Grid geometry
   const count = Math.max(1, items.length);
   let cols = 2;
   let rows = 2;
-  if (options.layout === 'story') {
-    if (count <= 4) {
+  const isTallLayout =
+    options.layout === 'story' || options.layout === 'half_a4' || options.layout === 'full_a4';
+
+  if (isTallLayout) {
+    if (count === 1) {
+      cols = 1;
+      rows = 1;
+    } else if (count === 2) {
+      cols = 1;
+      rows = 2;
+    } else if (count <= 4) {
       cols = 2;
-      rows = Math.ceil(count / 2);
+      rows = 2;
     } else if (count <= 6) {
       cols = 2;
       rows = 3;
@@ -336,6 +355,7 @@ export async function renderPromoFlyerToCanvas(
 
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
+    const prodImg = itemImages[i];
     const row = Math.floor(i / cols);
     // Right-to-left column placement
     const col = cols - 1 - (i % cols);
@@ -400,23 +420,44 @@ export async function renderPromoFlyerToCanvas(
       ctx.fillText(unit, x + cardW - 14 - uW / 2, y + 28);
     }
 
+    // Optional Product Photo showcase
+    if (prodImg && prodImg.naturalWidth > 0 && prodImg.naturalHeight > 0) {
+      const imgAreaX = x + 18;
+      const imgAreaY = y + 52;
+      const imgAreaW = cardW - 36;
+      const imgAreaH = cardH * 0.30;
+      const scale = Math.min(imgAreaW / prodImg.naturalWidth, imgAreaH / prodImg.naturalHeight);
+      const dw = prodImg.naturalWidth * scale;
+      const dh = prodImg.naturalHeight * scale;
+      ctx.drawImage(
+        prodImg,
+        imgAreaX + (imgAreaW - dw) / 2,
+        imgAreaY + (imgAreaH - dh) / 2,
+        dw,
+        dh
+      );
+    }
+
     // Product Name
-    const nameFontSize = rows >= 3 && options.layout !== 'story' ? 24 : 28;
+    const nameFontSize =
+      prodImg ? (rows >= 3 ? 21 : 24) : rows >= 3 && !isTallLayout ? 24 : 28;
     ctx.font = `800 ${nameFontSize}px Cairo, Tajawal, sans-serif`;
     ctx.fillStyle = '#0f172a';
     ctx.direction = 'rtl';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const lines = wrapArabicLines(ctx, name, cardW - 36, 2);
-    const nameStartY = y + cardH * (lines.length > 1 ? 0.36 : 0.41);
+    const lines = wrapArabicLines(ctx, name, cardW - 36, prodImg ? 1 : 2);
+    const nameStartY = prodImg
+      ? y + cardH * 0.56
+      : y + cardH * (lines.length > 1 ? 0.36 : 0.41);
     const lineStep = nameFontSize * 1.25;
     lines.forEach((line, li) => {
       ctx.fillText(line, x + cardW / 2, nameStartY + li * lineStep);
     });
 
     // Price Box near bottom
-    const priceAreaY = y + cardH * 0.61;
-    const priceAreaH = cardH * 0.31;
+    const priceAreaY = y + cardH * (prodImg ? 0.65 : 0.61);
+    const priceAreaH = cardH * (prodImg ? 0.28 : 0.31);
     ctx.fillStyle = '#f8fafc';
     drawRoundedRect(ctx, x + 18, priceAreaY, cardW - 36, priceAreaH, 16);
     ctx.fill();

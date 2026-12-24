@@ -19,6 +19,7 @@ export interface BookletPdfOptions {
   includeCover: boolean;
   groupByCategory: boolean;
   cardsPerPage: 6 | 8;
+  pageSize?: 'a4' | 'a5';
   onProgress?: (currentPage: number, totalPages: number) => void;
 }
 
@@ -132,7 +133,8 @@ function drawProductCard(
   w: number,
   h: number,
   theme: FlyerTheme,
-  mappings?: FieldMapping[]
+  mappings?: FieldMapping[],
+  productImg?: HTMLImageElement | null
 ) {
   ctx.save();
   ctx.shadowColor = 'rgba(15, 23, 42, 0.08)';
@@ -184,21 +186,36 @@ function drawProductCard(
     ctx.fillText(unit, x + w - 16 - uW / 2, y + 30);
   }
 
+  // Optional Product Photo
+  const hasPhoto = Boolean(productImg && productImg.naturalWidth > 0 && productImg.naturalHeight > 0);
+  if (hasPhoto && productImg) {
+    const imgBoxX = x + 16;
+    const imgBoxY = y + 52;
+    const imgBoxW = w - 32;
+    const imgBoxH = h * 0.25;
+    const sc = Math.min(imgBoxW / productImg.naturalWidth, imgBoxH / productImg.naturalHeight);
+    const dw = productImg.naturalWidth * sc;
+    const dh = productImg.naturalHeight * sc;
+    ctx.drawImage(productImg, imgBoxX + (imgBoxW - dw) / 2, imgBoxY + (imgBoxH - dh) / 2, dw, dh);
+  }
+
   // Product Name
-  ctx.font = '800 25px Cairo, Tajawal, sans-serif';
+  ctx.font = `${hasPhoto ? '800 21px' : '800 25px'} Cairo, Tajawal, sans-serif`;
   ctx.fillStyle = '#0f172a';
   ctx.direction = 'rtl';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const lines = wrapLines(ctx, name, w - 40, 2);
-  const nameStartY = y + h * (lines.length > 1 ? 0.36 : 0.41);
+  const lines = wrapLines(ctx, name, w - 40, hasPhoto ? 1 : 2);
+  const nameStartY = hasPhoto
+    ? y + h * 0.54
+    : y + h * (lines.length > 1 ? 0.36 : 0.41);
   lines.forEach((line, idx) => {
     ctx.fillText(line, x + w / 2, nameStartY + idx * 33);
   });
 
   // Bottom Price Banner
-  const pBoxY = y + h * 0.61;
-  const pBoxH = h * 0.29;
+  const pBoxY = y + h * (hasPhoto ? 0.63 : 0.61);
+  const pBoxH = h * (hasPhoto ? 0.27 : 0.29);
   ctx.fillStyle = '#f8fafc';
   drawRoundedRect(ctx, x + 16, pBoxY, w - 32, pBoxH, 14);
   ctx.fill();
@@ -298,7 +315,8 @@ export function buildBookletSectionPages(
 
 export async function renderBookletCoverCanvas(
   options: BookletPdfOptions,
-  logoImg: HTMLImageElement | null
+  logoImg: HTMLImageElement | null,
+  productImagesById?: Map<string, HTMLImageElement | null>
 ): Promise<HTMLCanvasElement> {
   const theme = resolveTheme(options.themeId, options.storeProfile);
   const canvas = document.createElement('canvas');
@@ -426,7 +444,8 @@ export async function renderBookletCoverCanvas(
       const c = cols - 1 - (i % cols);
       const cx = panelX + 24 + c * (cardW + gap);
       const cy = gridTop + r * (cardH + gap);
-      drawProductCard(ctx, heroItems[i], cx, cy, cardW, cardH, theme, options.mappings);
+      const heroImg = productImagesById?.get(heroItems[i].id) || null;
+      drawProductCard(ctx, heroItems[i], cx, cy, cardW, cardH, theme, options.mappings, heroImg);
     }
   }
 
@@ -447,7 +466,8 @@ export async function renderBookletSectionCanvas(
   pageNumber: number,
   totalPages: number,
   options: BookletPdfOptions,
-  logoImg: HTMLImageElement | null
+  logoImg: HTMLImageElement | null,
+  productImagesById?: Map<string, HTMLImageElement | null>
 ): Promise<HTMLCanvasElement> {
   const theme = resolveTheme(options.themeId, options.storeProfile);
   const canvas = document.createElement('canvas');
@@ -522,7 +542,8 @@ export async function renderBookletSectionCanvas(
     const c = cols - 1 - (i % cols);
     const cx = padX + c * (cardW + gap);
     const cy = gridTop + r * (cardH + gap);
-    drawProductCard(ctx, section.items[i], cx, cy, cardW, cardH, theme, options.mappings);
+    const prodImg = productImagesById?.get(section.items[i].id) || null;
+    drawProductCard(ctx, section.items[i], cx, cy, cardW, cardH, theme, options.mappings, prodImg);
   }
 
   // Footer Bar
@@ -557,25 +578,38 @@ export async function exportBookletPdf(options: BookletPdfOptions): Promise<{
     ? await loadImg(options.storeProfile.logoDataUrl)
     : null;
 
+  const productImagesById = new Map<string, HTMLImageElement | null>();
+  await Promise.all(
+    options.products.map(async (item) => {
+      const src = item.product_image || item.imageUrl || item['صورة المنتج'] || '';
+      if (src) {
+        productImagesById.set(item.id, await loadImg(String(src)));
+      }
+    })
+  );
+
   const sections = buildBookletSectionPages(options.products, {
     groupByCategory: options.groupByCategory,
     cardsPerPage: options.cardsPerPage,
     mappings: options.mappings,
   });
 
+  const isHalfA4 = options.pageSize === 'a5';
+  const pageW = isHalfA4 ? 148 : 210;
+  const pageH = isHalfA4 ? 210 : 297;
   const totalPages = (options.includeCover ? 1 : 0) + Math.max(1, sections.length);
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
-    format: 'a4',
+    format: isHalfA4 ? [148, 210] : 'a4',
     compress: true,
   });
 
   let pageCounter = 0;
 
   if (options.includeCover) {
-    const coverCanvas = await renderBookletCoverCanvas(options, logoImg);
-    doc.addImage(coverCanvas.toDataURL('image/jpeg', 0.9), 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+    const coverCanvas = await renderBookletCoverCanvas(options, logoImg, productImagesById);
+    doc.addImage(coverCanvas.toDataURL('image/jpeg', 0.9), 'JPEG', 0, 0, pageW, pageH, undefined, 'FAST');
     pageCounter++;
     options.onProgress?.(pageCounter, totalPages);
   }
@@ -587,7 +621,7 @@ export async function exportBookletPdf(options: BookletPdfOptions): Promise<{
 
   for (let i = 0; i < safeSections.length; i++) {
     if (pageCounter > 0) {
-      doc.addPage('a4', 'portrait');
+      doc.addPage(isHalfA4 ? [148, 210] : 'a4', 'portrait');
     }
     pageCounter++;
     const secCanvas = await renderBookletSectionCanvas(
@@ -595,9 +629,10 @@ export async function exportBookletPdf(options: BookletPdfOptions): Promise<{
       pageCounter,
       totalPages,
       options,
-      logoImg
+      logoImg,
+      productImagesById
     );
-    doc.addImage(secCanvas.toDataURL('image/jpeg', 0.9), 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+    doc.addImage(secCanvas.toDataURL('image/jpeg', 0.9), 'JPEG', 0, 0, pageW, pageH, undefined, 'FAST');
     options.onProgress?.(pageCounter, totalPages);
   }
 

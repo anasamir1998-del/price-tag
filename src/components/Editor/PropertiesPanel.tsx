@@ -1192,6 +1192,80 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                   </div>
                 </div>
 
+                {/* Rotation & Vertical Text Orientation */}
+                <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                      <RotateCw className="w-3.5 h-3.5 text-brand-500" />
+                      <span>الكتابة بالطول والتدوير:</span>
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-brand-600 dark:text-brand-400">
+                      {Math.round(selectedElement.rotation || 0)}°
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1">
+                    {[
+                      { label: 'أفقي', deg: 0 },
+                      { label: 'طولي ↑', deg: 270 },
+                      { label: 'طولي ↓', deg: 90 },
+                      { label: 'مقلوب', deg: 180 },
+                    ].map((preset) => {
+                      const currentDeg = ((Math.round(selectedElement.rotation || 0) % 360) + 360) % 360;
+                      const isActive = currentDeg === preset.deg;
+                      return (
+                        <button
+                          key={preset.deg}
+                          type="button"
+                          onClick={() => updateElement({ rotation: preset.deg })}
+                          className={`py-1.5 px-1 rounded-lg border text-[10px] font-bold transition-colors ${
+                            isActive
+                              ? 'bg-brand-600 text-white border-brand-500 shadow-sm'
+                              : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                          }`}
+                          title={`تدوير ${preset.deg}°`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="range"
+                      min="0"
+                      max="359"
+                      step="1"
+                      value={((Math.round(selectedElement.rotation || 0) % 360) + 360) % 360}
+                      onChange={(e) => updateElement({ rotation: Number(e.target.value) || 0 })}
+                      className="flex-1 accent-brand-600 cursor-pointer"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      max="359"
+                      value={((Math.round(selectedElement.rotation || 0) % 360) + 360) % 360}
+                      onChange={(e) =>
+                        updateElement({ rotation: ((Number(e.target.value) || 0) % 360 + 360) % 360 })
+                      }
+                      className="w-12 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-1.5 py-0.5 text-[11px] font-mono text-center text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateElement({
+                          rotation: ((((selectedElement.rotation || 0) + 90) % 360) + 360) % 360,
+                        })
+                      }
+                      className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-200"
+                      title="تدوير +90 درجة"
+                    >
+                      +90°
+                    </button>
+                  </div>
+                </div>
+
                 {/* Layer Stacking Order */}
                 <div className="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-800">
                   <span className="text-xs text-slate-500 dark:text-slate-400">ترتيب الطبقة:</span>
@@ -1233,6 +1307,59 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       />
                       <span>إظهار الأرقام أسفل الباركود</span>
                     </label>
+                  </div>
+                </div>
+              )}
+
+              {selectedElement.type === 'image' && (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5 text-brand-500" />
+                    إعدادات الصورة والشعار
+                  </span>
+
+                  <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedElement.isDynamic && selectedElement.fieldName === 'product_image')}
+                      onChange={(e) =>
+                        updateElement({
+                          isDynamic: e.target.checked,
+                          fieldName: e.target.checked ? 'product_image' : undefined,
+                        })
+                      }
+                      className="rounded border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-brand-600"
+                    />
+                    <span>ربط تلقائي بصورة المنتج (إن وُجدت)</span>
+                  </label>
+
+                  <div className="flex items-center gap-2">
+                    <label className="flex-1 py-2 px-3 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold text-center cursor-pointer transition-colors">
+                      <span>رفع / تغيير الصورة</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          e.target.value = '';
+                          try {
+                            const { dataUrl } = await readAndCompressImageFile(file, 900);
+                            if (dataUrl) updateElement({ imageUrl: dataUrl });
+                          } catch {}
+                        }}
+                      />
+                    </label>
+                    {selectedElement.imageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => updateElement({ imageUrl: undefined })}
+                        className="px-2.5 py-2 rounded-xl border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 text-xs font-bold hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      >
+                        مسح
+                      </button>
+                    )}
                   </div>
                 </div>
               )}

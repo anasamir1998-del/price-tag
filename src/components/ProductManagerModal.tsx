@@ -20,6 +20,7 @@ import {
 import { FieldMapping, ProductItem } from '../types';
 import { DEFAULT_SAMPLE_PRODUCTS } from '../data/sampleProducts';
 import { buildUpdatedProductPrices } from '../utils/tagRenderer';
+import { readAndCompressImageFile } from '../utils/storage';
 import { SaudiRiyalIcon } from './SaudiRiyalIcon';
 import {
   auditProductsCatalog,
@@ -77,6 +78,7 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
     price: '',
     old_price: '',
     cost_price: '',
+    product_image: '',
     barcode: '',
     unit: 'حبة',
     print_quantity: 1,
@@ -94,6 +96,7 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
       price: '',
       old_price: '',
       cost_price: '',
+      product_image: '',
       barcode: `628${Math.floor(1000000000 + Math.random() * 9000000000)}`,
       unit: 'حبة',
       print_quantity: 1,
@@ -110,6 +113,7 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
       price: product.price || product['السعر'] || '',
       old_price: product.old_price || product['السعر السابق'] || '',
       cost_price: product.cost_price ?? product['سعر التكلفة'] ?? product['التكلفة'] ?? '',
+      product_image: product.product_image || product.imageUrl || product['صورة المنتج'] || '',
       barcode: product.barcode || product['الباركود'] || '',
       unit: product.unit || product['الوحدة'] || 'حبة',
       print_quantity: product.print_quantity || product.quantity || 1,
@@ -137,6 +141,7 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
         price: formData.price || '0.00',
         old_price: formData.old_price || '',
         cost_price: formData.cost_price !== undefined ? String(formData.cost_price) : '',
+        product_image: formData.product_image || undefined,
         barcode: formData.barcode || '',
         unit: formData.unit || 'حبة',
         print_quantity: Math.max(1, Number(formData.print_quantity) || 1),
@@ -166,6 +171,7 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
           unit: formData.unit || '',
           origin: formData.origin || '',
           category: formData.category || '',
+          product_image: formData.product_image || undefined,
         };
       });
       onUpdateProducts(updated);
@@ -1153,6 +1159,55 @@ export const ProductManagerModal: React.FC<ProductManagerModalProps> = ({
                     onChange={(e) => setFormData({ ...formData, origin: e.target.value })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white focus:border-brand-500 focus:outline-none"
                   />
+                </div>
+
+                <div className="sm:col-span-2 md:col-span-3">
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-semibold">
+                    صورة المنتج (اختياري — تظهر تلقائياً في بوسترات العروض والمجلة)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700">
+                    {formData.product_image && (
+                      <img
+                        src={formData.product_image}
+                        alt="صورة المنتج"
+                        className="w-12 h-12 rounded-lg object-contain bg-white border border-slate-200 dark:border-slate-700"
+                      />
+                    )}
+                    <label className="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold cursor-pointer transition-colors">
+                      <span>{formData.product_image ? 'تغيير الصورة' : 'اختيار صورة للمنتج'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          e.target.value = '';
+                          try {
+                            const { dataUrl } = await readAndCompressImageFile(file, 700);
+                            if (dataUrl) setFormData((prev) => ({ ...prev, product_image: dataUrl }));
+                          } catch {}
+                        }}
+                      />
+                    </label>
+                    <input
+                      type="url"
+                      dir="ltr"
+                      placeholder="أو الصق رابط الصورة https://..."
+                      value={formData.product_image?.startsWith('data:') ? '' : formData.product_image || ''}
+                      onChange={(e) => setFormData({ ...formData, product_image: e.target.value })}
+                      className="flex-1 min-w-[160px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white outline-none focus:border-brand-500"
+                    />
+                    {formData.product_image && (
+                      <button
+                        type="button"
+                        onClick={() => setFormData({ ...formData, product_image: '' })}
+                        className="text-xs font-bold text-rose-500 hover:underline"
+                      >
+                        مسح الصورة
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 

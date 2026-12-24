@@ -18,6 +18,7 @@ import { mmToPx, pxToMm, SCREEN_DPI } from '../../utils/dimensions';
 import {
   copyTagAsPngToClipboard,
   isOldPriceElement,
+  resolveElementImageUrl,
   resolveElementText,
   shouldRenderTagElement,
 } from '../../utils/tagRenderer';
@@ -374,6 +375,15 @@ export const Canvas: React.FC<CanvasProps> = ({
         let targetLeft = elementStartPos.left + deltaXMm;
         let targetTop = elementStartPos.top + deltaYMm;
 
+        // Compute effective rotated half-extents so rotated/vertical text snaps & clamps by visual bounds
+        const rad = ((selectedElement.rotation || 0) * Math.PI) / 180;
+        const absCos = Math.abs(Math.cos(rad));
+        const absSin = Math.abs(Math.sin(rad));
+        const halfW = selectedElement.width / 2;
+        const halfH = selectedElement.height / 2;
+        const visHalfW = halfW * absCos + halfH * absSin;
+        const visHalfH = halfW * absSin + halfH * absCos;
+
         const guides: { x?: number; y?: number } = {};
 
         if (!disableSnap) {
@@ -388,7 +398,7 @@ export const Canvas: React.FC<CanvasProps> = ({
           }
 
           let bestDx = SNAP_THRESHOLD + 0.01;
-          const elAnchorOffsetsX = [0, selectedElement.width / 2, selectedElement.width];
+          const elAnchorOffsetsX = [halfW - visHalfW, halfW, halfW + visHalfW];
           for (const anchorOff of elAnchorOffsetsX) {
             const cur = targetLeft + anchorOff;
             for (const target of xTargets) {
@@ -402,7 +412,7 @@ export const Canvas: React.FC<CanvasProps> = ({
           }
 
           let bestDy = SNAP_THRESHOLD + 0.01;
-          const elAnchorOffsetsY = [0, selectedElement.height / 2, selectedElement.height];
+          const elAnchorOffsetsY = [halfH - visHalfH, halfH, halfH + visHalfH];
           for (const anchorOff of elAnchorOffsetsY) {
             const cur = targetTop + anchorOff;
             for (const target of yTargets) {
@@ -418,9 +428,13 @@ export const Canvas: React.FC<CanvasProps> = ({
 
         setActiveGuides(guides);
 
-        // Constrain to canvas boundaries
-        targetLeft = Math.max(0, Math.min(template.widthMm - selectedElement.width, targetLeft));
-        targetTop = Math.max(0, Math.min(template.heightMm - selectedElement.height, targetTop));
+        // Constrain visual rotated bounds cleanly inside canvas boundaries
+        const minLeft = visHalfW - halfW;
+        const maxLeft = Math.max(minLeft, template.widthMm - visHalfW - halfW);
+        const minTop = visHalfH - halfH;
+        const maxTop = Math.max(minTop, template.heightMm - visHalfH - halfH);
+        targetLeft = Math.max(minLeft, Math.min(maxLeft, targetLeft));
+        targetTop = Math.max(minTop, Math.min(maxTop, targetTop));
 
         updateElementPosition(
           selectedElement.id,
@@ -880,37 +894,46 @@ export const Canvas: React.FC<CanvasProps> = ({
                       )}
                     </div>
                   ) : el.type === 'image' ? (
-                    <div
-                      style={{
-                        width: '100%',
-                        height: '100%',
-                        borderRadius: el.borderRadius ? `${mmToPx(el.borderRadius, SCREEN_DPI)}px` : undefined,
-                        border: el.borderWidth ? `${mmToPx(el.borderWidth, SCREEN_DPI)}px solid ${el.borderColor || '#000'}` : undefined,
-                        backgroundColor: el.fillColor && el.fillColor !== 'transparent' ? el.fillColor : undefined,
-                        overflow: 'hidden',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}
-                    >
-                      {el.imageUrl ? (
-                        <img
-                          src={el.imageUrl}
-                          alt={el.name || 'شعار'}
+                    (() => {
+                      const resolvedSrc = resolveElementImageUrl(el, currentItem, mappings);
+                      return (
+                        <div
                           style={{
                             width: '100%',
                             height: '100%',
-                            objectFit: el.imageFit || 'contain',
-                            pointerEvents: 'none',
+                            borderRadius: el.borderRadius ? `${mmToPx(el.borderRadius, SCREEN_DPI)}px` : undefined,
+                            border: el.borderWidth
+                              ? `${mmToPx(el.borderWidth, SCREEN_DPI)}px solid ${el.borderColor || '#000'}`
+                              : !resolvedSrc
+                                ? '1px dashed #94a3b8'
+                                : undefined,
+                            backgroundColor: el.fillColor && el.fillColor !== 'transparent' ? el.fillColor : undefined,
+                            overflow: 'hidden',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
                           }}
-                        />
-                      ) : (
-                        <div className="text-[9px] text-slate-400 font-bold flex items-center gap-1">
-                          <span>🖼️</span>
-                          <span>شعار</span>
+                        >
+                          {resolvedSrc ? (
+                            <img
+                              src={resolvedSrc}
+                              alt={el.name || 'صورة'}
+                              style={{
+                                width: '100%',
+                                height: '100%',
+                                objectFit: el.imageFit || 'contain',
+                                pointerEvents: 'none',
+                              }}
+                            />
+                          ) : (
+                            <div className="text-[10px] text-slate-400 font-bold flex flex-col items-center gap-0.5 text-center px-1">
+                              <span>🖼️</span>
+                              <span>{el.isDynamic ? 'صورة المنتج' : 'شعار / صورة'}</span>
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
+                      );
+                    })()
                   ) : null}
 
                   {/* Resizing Handles (When Selected) */}

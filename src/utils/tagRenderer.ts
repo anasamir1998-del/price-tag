@@ -195,6 +195,32 @@ export function buildUpdatedProductPrices(
 }
 
 /**
+ * Resolves the effective image source for an image element (supports dynamic product_image binding).
+ */
+export function resolveElementImageUrl(
+  element: TagElement,
+  item?: ProductItem,
+  mappings?: FieldMapping[]
+): string | undefined {
+  if (element.isDynamic && (!element.fieldName || element.fieldName === 'product_image' || element.fieldName === 'image')) {
+    if (item) {
+      const mappedCol = mappings?.find((m) => m.templateField === 'product_image')?.fileColumn;
+      const fromMapped = mappedCol ? item[mappedCol] : undefined;
+      const candidate =
+        item.product_image ||
+        item.imageUrl ||
+        item['صورة المنتج'] ||
+        item['الصورة'] ||
+        fromMapped;
+      if (candidate && String(candidate).trim()) {
+        return String(candidate).trim();
+      }
+    }
+  }
+  return element.imageUrl;
+}
+
+/**
  * Replaces dynamic variables in element text with actual product item values
  */
 export function resolveElementText(
@@ -896,7 +922,8 @@ export async function renderTagToCanvas(
       }
 
       case 'image': {
-        if (el.imageUrl) {
+        const resolvedImgSrc = resolveElementImageUrl(el, item, mappings);
+        if (resolvedImgSrc) {
           await new Promise<void>((res) => {
             const img = new Image();
             img.crossOrigin = 'anonymous';
@@ -914,7 +941,25 @@ export async function renderTagToCanvas(
                 ctx.fillRect(leftPx, topPx, widthElPx, heightElPx);
               }
 
-              ctx.drawImage(img, leftPx, topPx, widthElPx, heightElPx);
+              const fit = el.imageFit || 'contain';
+              if (fit === 'fill' || !img.naturalWidth || !img.naturalHeight) {
+                ctx.drawImage(img, leftPx, topPx, widthElPx, heightElPx);
+              } else {
+                const scale =
+                  fit === 'cover'
+                    ? Math.max(widthElPx / img.naturalWidth, heightElPx / img.naturalHeight)
+                    : Math.min(widthElPx / img.naturalWidth, heightElPx / img.naturalHeight);
+                const drawW = img.naturalWidth * scale;
+                const drawH = img.naturalHeight * scale;
+                const drawX = leftPx + (widthElPx - drawW) / 2;
+                const drawY = topPx + (heightElPx - drawH) / 2;
+                if (fit === 'cover') {
+                  ctx.beginPath();
+                  ctx.rect(leftPx, topPx, widthElPx, heightElPx);
+                  ctx.clip();
+                }
+                ctx.drawImage(img, drawX, drawY, drawW, drawH);
+              }
 
               if (el.borderWidth && el.borderWidth > 0) {
                 ctx.lineWidth = mmToPx(el.borderWidth, dpi);
@@ -932,7 +977,7 @@ export async function renderTagToCanvas(
               res();
             };
             img.onerror = () => res();
-            img.src = el.imageUrl!;
+            img.src = resolvedImgSrc;
           });
         }
         break;
@@ -1239,7 +1284,8 @@ export async function renderTagToSvg(
       }
 
       case 'image': {
-        if (el.imageUrl) {
+        const resolvedImgSrc = resolveElementImageUrl(el, item, mappings);
+        if (resolvedImgSrc) {
           const radiusPx = el.borderRadius ? mmToPx(el.borderRadius, SCREEN_DPI) : 0;
           let clipAttr = '';
           if (radiusPx > 0) {
@@ -1256,7 +1302,7 @@ export async function renderTagToSvg(
             );
           }
 
-          const safeImgUrl = escapeXml(el.imageUrl);
+          const safeImgUrl = escapeXml(resolvedImgSrc);
           innerParts.push(
             `<image href="${safeImgUrl}" xlink:href="${safeImgUrl}" x="${leftPx}" y="${topPx}" width="${widthElPx}" height="${heightElPx}" preserveAspectRatio="${getSvgImageAspectRatio(el.imageFit)}"${clipAttr} />`
           );

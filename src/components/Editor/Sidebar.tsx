@@ -181,6 +181,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onAddElement(el);
   };
 
+  const addCustomText = (vertical = false) => {
+    const spanW = vertical
+      ? Math.max(12, Math.min(34, template.heightMm - 4))
+      : Math.max(16, Math.min(40, template.widthMm - 4));
+    const spanH = 6.5;
+    const el: TagElement = {
+      id: createId(vertical ? 'el_vtext' : 'el_text'),
+      type: 'text',
+      name: vertical ? 'نص بالطول' : 'نص مخصص',
+      isDynamic: false,
+      text: vertical ? 'نص مكتوب بالطول' : 'نص مخصص قابل للتعديل',
+      left: Number(Math.max(1, (template.widthMm - spanW) / 2).toFixed(1)),
+      top: Number(Math.max(1, (template.heightMm - spanH) / 2).toFixed(1)),
+      width: Number(spanW.toFixed(1)),
+      height: spanH,
+      rotation: vertical ? 270 : 0,
+      fontSize: 9.5,
+      fontWeight: 'bold',
+      textColor: '#0f172a',
+      textAlign: 'center',
+      fontFamily: 'Cairo, sans-serif',
+      autoFit: true,
+      zIndex: template.elements.length + 1,
+    };
+    onAddElement(el);
+  };
+
   const addBadge = (text: string, color = '#ef4444') => {
     const el: TagElement = {
       id: createId('el_badge'),
@@ -435,6 +462,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span className="text-xs font-bold text-amber-900 dark:text-amber-200">تاريخ سريان العرض</span>
                   <span className="text-[10px] text-amber-600 dark:text-amber-400">{"{{promo_period}}"}</span>
                 </button>
+                <button
+                  onClick={() =>
+                    onAddElement({
+                      id: createId('el_product_img'),
+                      type: 'image',
+                      name: 'صورة المنتج',
+                      isDynamic: true,
+                      fieldName: 'product_image',
+                      imageFit: 'contain',
+                      left: Math.max(2, template.widthMm / 2 - 14),
+                      top: Math.max(2, template.heightMm / 2 - 14),
+                      width: Math.min(28, template.widthMm - 4),
+                      height: Math.min(28, template.heightMm - 4),
+                      borderColor: '#cbd5e1',
+                      borderWidth: 0.4,
+                      borderRadius: 2,
+                      fillColor: '#ffffff',
+                      zIndex: template.elements.length + 1,
+                    })
+                  }
+                  className="flex flex-col items-start p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 border border-indigo-200 dark:border-indigo-800/60 hover:border-indigo-500/50 text-right transition-all group shadow-sm"
+                >
+                  <ImageIcon className="w-4 h-4 text-indigo-600 dark:text-indigo-400 mb-1.5 group-hover:scale-110 transition-transform" />
+                  <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200">صورة المنتج</span>
+                  <span className="text-[10px] text-indigo-500 dark:text-indigo-400">{"{{product_image}}"}</span>
+                </button>
               </div>
             </div>
 
@@ -641,6 +694,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 أشكال وشارات وزخارف
               </span>
               <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={() => addCustomText(false)}
+                  className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/60 hover:border-brand-500/50 text-right transition-all shadow-sm"
+                >
+                  <Type className="w-4 h-4 text-brand-500 dark:text-brand-400" />
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200">نص حر (أفقي)</span>
+                </button>
+
+                <button
+                  onClick={() => addCustomText(true)}
+                  className="flex items-center gap-2 p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 border border-indigo-200 dark:border-indigo-800/60 hover:border-indigo-500/50 text-right transition-all shadow-sm"
+                  title="إضافة نص مكتوب بالطول (عمودي 270°)"
+                >
+                  <Type className="w-4 h-4 text-indigo-600 dark:text-indigo-400 -rotate-90" />
+                  <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200">نص بالطول ↕</span>
+                </button>
+
                 <button
                   onClick={() => addShape('rectangle')}
                   className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/60 hover:border-brand-500/50 text-right transition-all shadow-sm"
